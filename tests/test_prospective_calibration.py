@@ -251,6 +251,42 @@ class ProspectiveCalibrationTests(unittest.TestCase):
             conn.execute("UPDATE run_records SET forecast_json=forecast_json||' ' WHERE run_id='r1'")
         self.assertFalse(verify_prospective_sources(self.directory, artifact, AS_OF))
 
+    def test_activation_replay_holds_when_finals_arrive_or_are_revised_between_the_reads(self):
+        # During a slate the sidecar fit and the activation's direct fit read the finals
+        # minutes apart; a final saved or revised in between must change neither.
+        from nba_forecast.prospective_calibration import final_as_of, verify_prospective_sources
+        players = [f"p{i}" for i in range(9)]
+        self.run_row(rows=[prediction(pid) for pid in players] + [prediction("q", game_id="g2")])
+        self.finals([actual(pid) for pid in players])
+        artifact = fit_prospective(self.directory, MODEL, AS_OF, minimum_samples=1, minimum_games=1)
+        self.assertEqual(artifact["status"], "ready")
+        late = "2026-01-10T12:05:00Z"
+        # A revision archives the exact previous bytes first (player_sync._save_official_final).
+        previous = (self.directory / "finals" / "g1.json").read_bytes()
+        archive = self.directory / "final-revisions" / "g1"
+        archive.mkdir(parents=True)
+        (archive / (hashlib.sha256(previous).hexdigest() + ".json")).write_bytes(previous)
+        (archive / (hashlib.sha256(previous).hexdigest() + ".provenance.json")).write_text("{}")
+        self.finals([actual(pid, known_at=late, minutes=31) for pid in players])
+        self.finals([actual("q", game_id="g2", known_at=late)], game_id="g2")  # a game's first final
+        self.assertEqual(final_as_of(self.directory, "g1", collect_samples.__globals__["parse_time"](AS_OF)), previous)
+        self.assertIsNone(final_as_of(self.directory, "g2", collect_samples.__globals__["parse_time"](AS_OF)))
+        self.assertTrue(verify_prospective_sources(self.directory, artifact, AS_OF))
+        # After the cutoff the revision is the evidence.
+        later = fit_prospective(self.directory, MODEL, "2026-01-10T13:00:00Z", minimum_samples=1, minimum_games=1)
+        self.assertEqual(later["game_count"], 2, later["collection_exclusions"])
+        self.assertNotEqual(later["residual_evidence_sha256"], artifact["residual_evidence_sha256"])
+
+    def test_tampered_archived_final_is_not_used(self):
+        from nba_forecast.prospective_calibration import final_as_of
+        from nba_forecast.validation import parse_time
+        self.finals([actual(known_at="2026-01-10T12:05:00Z")])
+        archive = self.directory / "final-revisions" / "g1"
+        archive.mkdir(parents=True)
+        (archive / ("0" * 64 + ".json")).write_text(json.dumps([actual()]))
+        with self.assertRaises(ValueError):
+            final_as_of(self.directory, "g1", parse_time(AS_OF))
+
 
 if __name__ == "__main__":
     unittest.main()
