@@ -188,6 +188,44 @@ def _selected_forecasts(db, model_key, cutoff, counts, excluded, errors, interva
     return {key: entry[1] for key, entry in selected.items()}
 
 
+def _known_at(raw):
+    """When a final archive's bytes were known: its latest row's ``known_at``."""
+    rows = json.loads(raw)
+    return max(parse_time(row["known_at"]) for row in rows) if rows else None
+
+
+def final_as_of(root, gid, cutoff):
+    """The game's final archive bytes as they stood at ``cutoff``, or None if it had none yet.
+
+    A tick replaces ``finals/<game>.json`` when the official box is revised, after
+    archiving the exact previous bytes under ``final-revisions/<game>/<sha256>.json``
+    (``player_sync._save_official_final``); a new final is written once. So the
+    current file is the answer when it was known by the cutoff, else the latest
+    archived version known by then. The sidecar fit and the activation's direct fit
+    read the files minutes apart during a slate; this keeps a final saved or revised
+    between the two reads from changing either one.
+    """
+    raw = (Path(root) / "finals" / (gid + ".json")).read_bytes()
+    known = _known_at(raw)
+    if known is not None and known <= cutoff:
+        return raw
+    best = None
+    folder = Path(root) / "final-revisions" / gid
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        if path.name.endswith(".provenance.json"):
+            continue
+        prior = path.read_bytes()
+        if hashlib.sha256(prior).hexdigest() != path.stem:
+            raise ValueError(f"archived final {path} does not match its name")
+        when = _known_at(prior)
+        if when is not None and when <= cutoff and (best is None or when > best[0]):
+            best = (when, prior)
+    if best is not None:
+        return best[1]
+    # An empty archive is returned for the identity check to reject.
+    return raw if known is None else None
+
+
 def collect_samples(directory, model_key, as_of, interval_family=None, *, direct=False):
     """Return prospective samples, exclusion audit and saved-interval scores.
 
@@ -250,7 +288,11 @@ def collect_samples(directory, model_key, as_of, interval_family=None, *, direct
             excluded["missing_final"] += len(predictions)
             continue
         try:
-            raw = path.read_bytes()
+            raw = final_as_of(root, gid, cutoff)
+            if raw is None:
+                # Saved after the cutoff: as of the cutoff the game had no final yet.
+                excluded["missing_final"] += len(predictions)
+                continue
             finals = json.loads(raw)
             validate_history(finals)
             if not finals or any(row["game_id"] != gid for row in finals):
