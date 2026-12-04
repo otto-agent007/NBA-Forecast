@@ -178,6 +178,27 @@ class ActiveListTests(unittest.TestCase):
         self.assertEqual(by_id['q']['components']['participation']['squeeze_logit_shift'], 0., 'nor moved by the squeeze')
         self.assertTrue(all(p['participation_probability'] < 1 for p in by_id.values()))
 
+    def test_the_floor_raises_a_probable_player_short_of_certain(self):
+        # Probable plays like an untagged player (factor 1), so the floor raises it; the
+        # official report still tagged it, and the ledger refuses a tagged player at one
+        # (game 0022600331 on 2026-12-02 lost every forecast to that refusal).
+        from nba_forecast.model import ACTIVE_LIST_MIN_EXPECTED, TAGGED_CEILING
+        players = [player(f'p{i}') for i in range(11)] + [dict(player('pr', status='questionable'), reported_status='Probable')]
+        data = rows(range(9), [9], pid='pr', minutes=30)
+        for i in range(11):
+            data += rows([0], [1], pid=f'p{i}', minutes=20)
+        by_id = {p['player_id']: p for p in forecast(snapshot(players), data)['predictions'] if p['status'] == 'projected'}
+        participation = by_id['pr']['components']['participation']
+        self.assertEqual(participation['status_factor'], 1.)
+        self.assertLess(participation['team_probability_sum_before'], ACTIVE_LIST_MIN_EXPECTED)
+        self.assertGreater(participation['role_rate'] * participation['team_probability_goal'] / participation['team_probability_sum_before'], 1,
+                           'the floor alone would carry it past one')
+        self.assertLess(participation['role_rate'], TAGGED_CEILING)
+        self.assertEqual(participation['probability_before_squeeze'], TAGGED_CEILING)
+        self.assertLess(by_id['pr']['participation_probability'], 1, 'the squeeze moves it on, short of one')
+        self.assertAlmostEqual(participation['team_probability_sum_after'], ACTIVE_LIST_MIN_EXPECTED)
+        self.assertTrue(all(p['participation_probability'] < 1 for p in by_id.values()))
+
 
 class SqueezeTests(unittest.TestCase):
     """Who plays follows the team's minutes: the fringe sits on a crowded night and plays on a short one."""
