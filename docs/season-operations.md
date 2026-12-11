@@ -321,9 +321,11 @@ minutes apart on a slate, so a final or a run saved between them failed the
 comparison (`Ready calibration did not replay ...`: 48 rebuilds on 19 dates
 from 11-12 to 12-10, `scripts/research/calibration_error_census.py`).
 `prospective_calibration.activation` in the report says what a direct
-read led to (`installed`, `same_as_installed`, `not_ready`); `same_as_installed`
-on every rebuild would mean the sidecar reports evidence the ledger does not
-hold. A verified official final page is
+read led to: `installed`, `same_as_installed`, `not_ready`, or
+`collection_errors` (a run failed its hash on the direct read; reported as an
+error and nothing installed, because its players would fall back to an older
+run). `same_as_installed` on every rebuild would mean the sidecar reports
+evidence the ledger does not hold. A verified official final page is
 kept only while the final file and the archived page and provenance files are
 unchanged on disk; a failed page check is never kept. The file is disposable:
 deleting it, or deploying other code, costs the next rebuild a full extraction

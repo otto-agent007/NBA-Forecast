@@ -306,19 +306,43 @@ class ProspectiveMarginTests(unittest.TestCase):
         self.assertFalse({r['game_id'] for r in first['evidence_samples']}&{r['game_id'] for r in second['evidence_samples']})
         self.assertEqual([a['window_index'] for a in saved_attempts(self.folder,FAMILY)[0]],[0,1])
 
-    def test_direct_read_short_of_a_window_saves_nothing_and_is_tried_again(self):
+    def test_direct_read_with_other_games_saves_nothing_and_is_tried_again(self):
         from nba_forecast.prospective_margin_calibration import saved_attempts
-        rows=[sample(i) for i in range(112)]
-        # The sidecar read sees 112 finals; one is revised after the cutoff while the ledger is read.
-        reads=lambda short:(lambda directory,family,as_of,direct=False:self.collected(rows[:-1] if direct and short else rows))
-        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',side_effect=reads(True)):
+        rows=[sample(i) for i in range(120)]
+        # The sidecar read sees 120 finals. While the ledger is read, game 5's final is revised (known after
+        # the cutoff, so the direct read drops it): the first 112 it finds would skip game 5 and take game 112.
+        reads=lambda dropped:(lambda directory,family,as_of,direct=False:self.collected(
+            [r for i,r in enumerate(rows) if not (direct and i==dropped)]))
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',side_effect=reads(5)):
             status=fit_prospective_margin(self.folder,FAMILY,ASOF)
-        self.assertEqual((status['status'],status['reason'],status['sample_count']),('not_ready','window_incomplete_on_direct_read',111))
+        self.assertEqual((status['status'],status['reason'],status['sample_count']),('not_ready','window_differs_on_direct_read',119))
         self.assertEqual(saved_attempts(self.folder,FAMILY)[0],[])
-        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',side_effect=reads(False)):
+        # The same when the direct read comes up short of a window.
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',
+                   side_effect=lambda directory,family,as_of,direct=False:self.collected(rows[:111] if direct else rows[:112])):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual((status['reason'],saved_attempts(self.folder,FAMILY)[0]),('window_differs_on_direct_read',[]))
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',side_effect=reads(None)):
             status=fit_prospective_margin(self.folder,FAMILY,ASOF)
         self.assertEqual((status['status'],status['window_index']),('ready',0))
+        self.assertEqual([r['game_id'] for r in status['evidence_samples']],[r['game_id'] for r in rows[:112]])
         self.assertEqual(len(saved_attempts(self.folder,FAMILY)[0]),1)
+
+    def test_attempt_saved_past_a_gap_by_earlier_code_still_counts(self):
+        # Before 2026-12-11 a window was saved under its position among all samples: 1.json could exist without 0.json.
+        from nba_forecast.prospective_margin_calibration import saved_attempts,_fit_window
+        import hashlib as _hashlib
+        rows=[sample(i) for i in range(336)]
+        legacy=dict(window_index=1,evidence_samples=rows[112:224],**_fit_window(rows[112:224],FAMILY,ASOF))
+        root=self.folder/'margin-calibration-attempts'/_hashlib.sha256(FAMILY.encode()).hexdigest()
+        root.mkdir(parents=True)
+        (root/'1.json').write_text(json.dumps(legacy))
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected(rows[:230])):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(status['window_index'],2,'the next free index, never the gap')
+        tested={r['game_id'] for r in legacy['evidence_samples']}
+        self.assertFalse(tested&{r['game_id'] for r in status['evidence_samples']})
+        self.assertEqual([a['window_index'] for a in saved_attempts(self.folder,FAMILY)[0]],[1,2])
 
     def test_window_evidence_is_the_direct_read(self):
         rows=[sample(i) for i in range(112)]

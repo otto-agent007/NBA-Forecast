@@ -311,6 +311,9 @@ class EvidenceTickTests(unittest.TestCase):
     def test_ready_margin_that_does_not_recompute_from_its_evidence_never_activates(self):
         from nba_forecast.enhancements import install_artifact
         from nba_forecast.refinement_upgrade import build_artifact
+        from nba_forecast.margins import CALIBRATION_FAMILY
+        from nba_forecast.prospective_margin_calibration import METHOD as CORRECTION_METHOD,_fit_window,validate_margin_calibration
+        from tests.test_prospective_margin_calibration import sample as margin_sample
         base=dict(model_version='regular-season-baseline-0.5.0',model_key='base',
             known_at='2026-10-20T00:00:00Z',parameters={},team_games=[],
             context_model=None,calibration=None,excluded_history_game_ids=[])
@@ -318,8 +321,20 @@ class EvidenceTickTests(unittest.TestCase):
         old=install_artifact(self.folder,refined)
         pointer=self.folder/'model-upgrade-active.json'
         pointer.write_text(json.dumps(dict(artifact_sha256=old,activated_at=refined['known_at'])))
-        margin=dict(status='ready',evidence_sha256='b'*64,model_key=refined['model_key'],
-            collection_errors=[])
+        rows=[]
+        for i in range(112):
+            sample=margin_sample(i)
+            sample['model_key']=refined['model_key']
+            for field in ('game_time','forecast_created_at','actual_known_at'):
+                sample[field]=(datetime.fromisoformat(sample[field])-timedelta(days=61)).isoformat()
+            rows.append(sample)
+        cutoff='2026-10-21T15:30:00Z'
+        genuine=dict(schema_version=1,method=CORRECTION_METHOD,margin_family=CALIBRATION_FAMILY,
+            model_keys=[refined['model_key']],window_index=0,training_cutoff=cutoff,evidence_samples=rows,
+            **_fit_window(rows,CALIBRATION_FAMILY,cutoff),collection_errors=[])
+        self.assertTrue(validate_margin_calibration(genuine,CALIBRATION_FAMILY,NOW),'the unforged attempt recomputes')
+        # The same attempt with a correction its evidence does not give.
+        margin=dict(genuine,location_bias=genuine['location_bias']+1.)
         player=dict(status='not_ready',reason='insufficient_games',sample_count=0,
             game_count=0,collection_errors=[])
         with patch('nba_forecast.prospective_calibration.fit_prospective',return_value=player),\
@@ -329,7 +344,8 @@ class EvidenceTickTests(unittest.TestCase):
             report=run_derived(self.folder)
         self.assertEqual(report['status'],'rebuilt')
         self.assertEqual(json.loads(pointer.read_text())['artifact_sha256'],old)
-        self.assertTrue(any(e.get('task')=='prospective_margin_calibration' for e in report['errors']))
+        self.assertEqual([e for e in report['errors'] if e.get('task')=='prospective_margin_calibration'],
+            [dict(task='prospective_margin_calibration',detail='Ready correction does not recompute from its saved evidence')])
 
     def test_ready_margin_correction_is_pinned_only_for_future_forecasts(self):
         from nba_forecast.enhancements import install_artifact
@@ -489,12 +505,17 @@ class EvidenceTickTests(unittest.TestCase):
                 self.assertEqual(installed['residual_evidence_sha256'],'installed')
                 self.assertEqual(derived['prospective_calibration']['activation'],outcome)
 
-    def test_ledger_bytes_that_fail_the_direct_read_are_reported(self):
+    def test_direct_read_with_a_failed_run_is_reported_and_not_installed(self):
+        # A run whose bytes fail their hash is skipped, so its players fall back to an older run's
+        # prediction: the fit is ready, and wrong.
         direct=dict(status='ready',model_key='test',training_cutoff=NOW,residual_evidence_sha256='ledger',sample_count=205,
             game_count=20,collection_errors=[dict(run_id='r1',reason='immutable forecast hash mismatch')])
         derived,moved,installed,status=self.activation(direct)
         self.assertEqual([e for e in derived['errors'] if e.get('task')=='prospective_calibration'],
                          [dict(task='prospective_calibration',detail=dict(run_id='r1',reason='immutable forecast hash mismatch'))])
+        self.assertFalse(moved)
+        self.assertEqual(installed['residual_evidence_sha256'],'installed')
+        self.assertEqual(derived['prospective_calibration']['activation'],'collection_errors')
 
     def saved(self):
         with sqlite3.connect(self.folder/'forecast.sqlite') as conn:

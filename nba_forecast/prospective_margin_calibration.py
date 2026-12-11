@@ -455,12 +455,15 @@ def validate_margin_calibration(artifact,family,as_of):
 
 
 def saved_attempts(directory,family):
-    """The family's saved window attempts, oldest first, and the folder they are in."""
+    """The family's saved window attempts in index order, the folder they are in, and the next free index.
+
+    Every ``<index>.json`` counts, also past a gap: before 2026-12-11 a window was
+    saved under its position among all samples, which could skip an index.
+    """
     root=Path(directory)/'margin-calibration-attempts'/hashlib.sha256(family.encode()).hexdigest()
-    saved=[]
-    while (root/(str(len(saved))+'.json')).exists():
-        saved.append(json.loads((root/(str(len(saved))+'.json')).read_text()))
-    return saved,root
+    indexes=sorted(int(p.stem) for p in root.glob('*.json') if p.stem.isdigit()) if root.is_dir() else []
+    saved=[json.loads((root/(str(index)+'.json')).read_text()) for index in indexes]
+    return saved,root,(indexes[-1]+1 if indexes else 0)
 
 
 def _untested(rows,saved):
@@ -475,9 +478,11 @@ def fit_prospective_margin(directory,family,as_of):
     final. That window is then collected again from the ledger and final bytes,
     read and verified on this call, fitted, and saved: the saved attempt is what
     an activation installs and what every later call returns, whatever happens to
-    its finals afterwards. A direct read that comes up short (a final revised
-    after ``as_of`` while the ledger was read) saves nothing and the next call
-    tries again.
+    its finals afterwards. The direct read must find the same 112 games the
+    sidecar did; if it does not (a final revised after ``as_of`` while the ledger
+    was read drops out of it, a final for an earlier game arrives) nothing is
+    saved and the next call tries again, so the timing of a write never decides
+    which games a window holds.
     """
     parse_time(as_of)
     collection=collect_margin_samples(directory,family,as_of)
@@ -494,8 +499,9 @@ def fit_prospective_margin(directory,family,as_of):
     if collection['errors']:
         result['reason']='collection_errors'
         return result
-    saved,root=saved_attempts(directory,family)
-    if len(_untested(rows,saved))<WINDOW_GAMES:
+    saved,root,index=saved_attempts(directory,family)
+    expected=_untested(rows,saved)[:WINDOW_GAMES]
+    if len(expected)<WINDOW_GAMES:
         return saved[-1] if saved else result
     direct=collect_margin_samples(directory,family,as_of,direct=True)
     result.update(sample_count=len(direct['samples']),collection_counts=direct['counts'],
@@ -504,10 +510,10 @@ def fit_prospective_margin(directory,family,as_of):
         result['reason']='collection_errors'
         return result
     window=_untested(direct['samples'],saved)[:WINDOW_GAMES]
-    if len(window)<WINDOW_GAMES:
-        result['reason']='window_incomplete_on_direct_read'
+    if [r['game_id'] for r in window]!=[r['game_id'] for r in expected]:
+        result['reason']='window_differs_on_direct_read'
         return result
-    result.update(window_index=len(saved),evidence_samples=window,model_keys=sorted({r['model_key'] for r in window}))
+    result.update(window_index=index,evidence_samples=window,model_keys=sorted({r['model_key'] for r in window}))
     result.update(_fit_window(window,family,as_of))
-    atomic_json(root/(str(len(saved))+'.json'),result)
+    atomic_json(root/(str(index)+'.json'),result)
     return result

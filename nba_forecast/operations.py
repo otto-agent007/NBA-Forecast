@@ -1484,7 +1484,11 @@ def _derived_reports(folder,db,schedule,active_model,model_digest,report):
             # bytes, read and verified on this one call at its own cutoff: a run or a final saved since
             # the first read (minutes apart on a slate) is part of this fit, not a failed comparison.
             assessed=fit_prospective(folder,active_model['model_key'],_now(),interval_family=INTERVAL_FAMILY,direct=True)
-            if assessed['status']!='ready':
+            if assessed.get('collection_errors'):
+                # A run whose bytes fail their hash is skipped, and the selection then falls back to an
+                # older run for its players: reported below, never installed.
+                activation='collection_errors'
+            elif assessed['status']!='ready':
                 activation='not_ready'
             elif assessed.get('residual_evidence_sha256')==installed:
                 activation='same_as_installed'
@@ -1493,13 +1497,16 @@ def _derived_reports(folder,db,schedule,active_model,model_digest,report):
                 updated['calibration']=assessed
                 updated['known_at']=_now()
                 digest=install_artifact(folder,updated)
-                activation='installed'
+                activation='installed_not_activated'
                 if _activate(folder,model_digest,digest,report):
                     active_model,model_digest=updated,digest
+                    activation='installed'
         atomic_json(folder/'prospective-calibration-status.json',assessed)
         report['prospective_calibration']={k:assessed.get(k) for k in ('status','sample_count','game_count','minimum_games','reason')}
-        # None: the report's fit had nothing new. Otherwise what the direct read led to; 'same_as_installed'
-        # on every rebuild means the sidecar keeps reporting evidence the ledger does not hold.
+        # None: the report's fit had nothing new. Otherwise what the direct read led to: installed,
+        # installed_not_activated (a deploy moved the activation meanwhile), same_as_installed, not_ready or
+        # collection_errors. same_as_installed on every rebuild means the sidecar keeps reporting evidence
+        # the ledger does not hold.
         report['prospective_calibration']['activation']=activation
         report['errors'].extend(dict(task='prospective_calibration',detail=e) for e in assessed.get('collection_errors',[]))
         margin_assessed=fit_prospective_margin(folder,CALIBRATION_FAMILY,_now())
