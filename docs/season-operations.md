@@ -321,7 +321,8 @@ minutes apart on a slate, so a final or a run saved between them failed the
 comparison (`Ready calibration did not replay ...`: 48 rebuilds on 19 dates
 from 11-12 to 12-10, `scripts/research/calibration_error_census.py`).
 `prospective_calibration.activation` in the report says what a direct
-read led to: `installed`, `same_as_installed`, `not_ready`, or
+read led to: `installed`, `installed_not_activated` (a deploy moved the
+activation while the ledger was read), `same_as_installed`, `not_ready`, or
 `collection_errors` (a run failed its hash on the direct read; reported as an
 error and nothing installed, because its players would fall back to an older
 run). `same_as_installed` on every rebuild would mean the sidecar reports
