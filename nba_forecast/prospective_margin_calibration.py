@@ -3,6 +3,11 @@
 The correction is trained on earlier games and checked on later, separately
 saved games. This is a validation gate, not a future coverage guarantee.
 
+Each game is tested in one 112-game window, and a window is fitted once, from the
+ledger and final bytes read on that call. The saved attempt is the window's
+verdict from then on: a final revised afterwards (most are, within the hour, with
+no score change) changes neither the verdict nor the evidence it is bound to.
+
 Samples pool every saved distribution of one calibration family, the margin
 method and settlement (``margins.CALIBRATION_FAMILY``), whatever model key
 produced it. The refined model key carries the runner package digest and so
@@ -449,21 +454,31 @@ def validate_margin_calibration(artifact,family,as_of):
         return False
 
 
-def verify_margin_calibration_sources(directory,artifact):
-    """Re-select the immutable ledger/final inputs before any promotion."""
-    if not validate_margin_calibration(artifact,artifact.get('margin_family'),artifact.get('training_cutoff')):
-        return False
-    # Read and verified from the ledger and archive bytes on this call, never the derived sidecar.
-    collection=collect_margin_samples(directory,artifact['margin_family'],artifact['training_cutoff'],direct=True)
-    if collection['errors']:
-        return False
-    index=artifact['window_index']
-    rows=collection['samples'][index*WINDOW_GAMES:(index+1)*WINDOW_GAMES]
-    return rows==artifact['evidence_samples'] and _sha(rows)==artifact['evidence_sha256']
+def saved_attempts(directory,family):
+    """The family's saved window attempts, oldest first, and the folder they are in."""
+    root=Path(directory)/'margin-calibration-attempts'/hashlib.sha256(family.encode()).hexdigest()
+    saved=[]
+    while (root/(str(len(saved))+'.json')).exists():
+        saved.append(json.loads((root/(str(len(saved))+'.json')).read_text()))
+    return saved,root
+
+
+def _untested(rows,saved):
+    tested={r['game_id'] for attempt in saved for r in attempt['evidence_samples']}
+    return [r for r in rows if r['game_id'] not in tested]
 
 
 def fit_prospective_margin(directory,family,as_of):
-    """Fit one fixed window once; future games cannot retest the same window."""
+    """Fit each fixed window once; a game is never tested twice and a window never retested.
+
+    The sidecar collection says when 112 games no earlier attempt holds have a
+    final. That window is then collected again from the ledger and final bytes,
+    read and verified on this call, fitted, and saved: the saved attempt is what
+    an activation installs and what every later call returns, whatever happens to
+    its finals afterwards. A direct read that comes up short (a final revised
+    after ``as_of`` while the ledger was read) saves nothing and the next call
+    tries again.
+    """
     parse_time(as_of)
     collection=collect_margin_samples(directory,family,as_of)
     rows=collection['samples']
@@ -479,19 +494,20 @@ def fit_prospective_margin(directory,family,as_of):
     if collection['errors']:
         result['reason']='collection_errors'
         return result
-    if len(rows)<WINDOW_GAMES:
+    saved,root=saved_attempts(directory,family)
+    if len(_untested(rows,saved))<WINDOW_GAMES:
+        return saved[-1] if saved else result
+    direct=collect_margin_samples(directory,family,as_of,direct=True)
+    result.update(sample_count=len(direct['samples']),collection_counts=direct['counts'],
+        collection_exclusions=direct['exclusions'],collection_errors=direct['errors'])
+    if direct['errors']:
+        result['reason']='collection_errors'
         return result
-    index=len(rows)//WINDOW_GAMES-1
-    window=rows[index*WINDOW_GAMES:(index+1)*WINDOW_GAMES]
-    root=Path(directory)/'margin-calibration-attempts'/hashlib.sha256(family.encode()).hexdigest()
-    path=root/(str(index)+'.json')
-    if path.exists():
-        saved=json.loads(path.read_text())
-        if saved.get('evidence_sha256')!=_sha(window):
-            result['reason']='window_changed_after_first_attempt'
-            return result
-        return saved
-    result.update(window_index=index,evidence_samples=window,model_keys=sorted({r['model_key'] for r in window}))
+    window=_untested(direct['samples'],saved)[:WINDOW_GAMES]
+    if len(window)<WINDOW_GAMES:
+        result['reason']='window_incomplete_on_direct_read'
+        return result
+    result.update(window_index=len(saved),evidence_samples=window,model_keys=sorted({r['model_key'] for r in window}))
     result.update(_fit_window(window,family,as_of))
-    atomic_json(path,result)
+    atomic_json(root/(str(len(saved))+'.json'),result)
     return result

@@ -308,7 +308,7 @@ class OperationsTests(unittest.TestCase):
 
 
 class EvidenceTickTests(unittest.TestCase):
-    def test_unreplayed_ready_margin_never_activates(self):
+    def test_ready_margin_that_does_not_recompute_from_its_evidence_never_activates(self):
         from nba_forecast.enhancements import install_artifact
         from nba_forecast.refinement_upgrade import build_artifact
         base=dict(model_version='regular-season-baseline-0.5.0',model_key='base',
@@ -324,7 +324,6 @@ class EvidenceTickTests(unittest.TestCase):
             game_count=0,collection_errors=[])
         with patch('nba_forecast.prospective_calibration.fit_prospective',return_value=player),\
              patch('nba_forecast.prospective_margin_calibration.fit_prospective_margin',return_value=margin),\
-             patch('nba_forecast.prospective_margin_calibration.verify_margin_calibration_sources',return_value=False),\
              patch('nba_forecast.outcome_sync.sync_finished_games',return_value={'errors':[]}):
             run_tick(self.folder,[])
             report=run_derived(self.folder)
@@ -359,7 +358,6 @@ class EvidenceTickTests(unittest.TestCase):
         player=dict(status='not_ready',reason='insufficient_games',sample_count=0,game_count=0,collection_errors=[])
         with patch('nba_forecast.prospective_calibration.fit_prospective',return_value=player),\
              patch('nba_forecast.prospective_margin_calibration.fit_prospective_margin',return_value=margin),\
-             patch('nba_forecast.prospective_margin_calibration.verify_margin_calibration_sources',return_value=True),\
              patch('nba_forecast.outcome_sync.sync_finished_games',return_value={'errors':[]}):
             result=run_tick(self.folder,[])
             self.assertFalse(result['errors'],result['errors'])
@@ -423,9 +421,8 @@ class EvidenceTickTests(unittest.TestCase):
         pointer.write_text(json.dumps(dict(artifact_sha256=digest,activated_at=artifact['known_at'])))
         assessment=dict(status='ready',model_key='test',training_cutoff=NOW,evidence_kind='prospective_saved_forecast',
             residual_evidence_sha256='evidence',sample_count=200,game_count=20,errors=[])
-        # The fit is mocked, and so is its replay from the ledger bytes before activation.
-        with patch('nba_forecast.operations.fetch_injury_check',side_effect=ValueError('offline')),patch('nba_forecast.outcome_sync.sync_finished_games',return_value={'errors':[]}),patch('nba_forecast.prospective_calibration.fit_prospective',return_value=assessment),\
-                patch('nba_forecast.prospective_calibration.verify_prospective_sources',return_value=True):
+        # The fit is mocked: the report's fit and the activation's direct fit return the same artifact.
+        with patch('nba_forecast.operations.fetch_injury_check',side_effect=ValueError('offline')),patch('nba_forecast.outcome_sync.sync_finished_games',return_value={'errors':[]}),patch('nba_forecast.prospective_calibration.fit_prospective',return_value=assessment):
             first=run_tick(self.folder,[])
             self.assertEqual(first['created_runs'],1,first['errors'])
             saved=self.saved()[0]
@@ -443,23 +440,61 @@ class EvidenceTickTests(unittest.TestCase):
             third=run_tick(self.folder,[])
             self.assertEqual(third['created_runs'],0,third['errors'])
 
-    def test_ready_calibration_that_does_not_replay_from_ledger_bytes_is_not_activated(self):
-        # The fit reads the derived sidecar; activation needs the same fit from the ledger and final bytes.
+    def activation(self,direct):
+        """One tick and one derived rebuild whose sidecar fit is ready with new evidence; ``direct`` is what the ledger read fits."""
         from nba_forecast.enhancements import install_artifact
         artifact=dict(model_version='regular-season-baseline-0.5.0',model_key='test',known_at='2026-10-21T15:00:00Z',
-            parameters={},team_games=[],context_model=None,calibration=None,excluded_history_game_ids=[],validation_report={'scope':'test'})
+            parameters={},team_games=[],context_model=None,excluded_history_game_ids=[],validation_report={'scope':'test'},
+            calibration=dict(status='ready',model_key='test',training_cutoff='2026-10-21T15:00:00Z',residual_evidence_sha256='installed'))
         digest=install_artifact(self.folder,artifact)
         pointer=self.folder/'model-upgrade-active.json'
         pointer.write_text(json.dumps(dict(artifact_sha256=digest,activated_at=artifact['known_at'])))
-        assessment=dict(status='ready',model_key='test',training_cutoff=NOW,evidence_kind='prospective_saved_forecast',
-            residual_evidence_sha256='evidence',sample_count=200,game_count=20,errors=[])
-        replay=patch('nba_forecast.prospective_calibration.verify_prospective_sources',return_value=False)
-        with patch('nba_forecast.operations.fetch_injury_check',side_effect=ValueError('offline')),patch('nba_forecast.outcome_sync.sync_finished_games',return_value={'errors':[]}),patch('nba_forecast.prospective_calibration.fit_prospective',return_value=assessment),replay as verify:
+        sidecar=dict(status='ready',model_key='test',training_cutoff=NOW,evidence_kind='prospective_saved_forecast',
+            residual_evidence_sha256='sidecar',sample_count=200,game_count=20,errors=[])
+        calls=[]
+        def fit(*args,direct_read=direct,**options):
+            calls.append(bool(options.get('direct')))
+            return dict(direct_read) if options.get('direct') else dict(sidecar)
+        with patch('nba_forecast.operations.fetch_injury_check',side_effect=ValueError('offline')),patch('nba_forecast.outcome_sync.sync_finished_games',return_value={'errors':[]}),patch('nba_forecast.prospective_calibration.fit_prospective',side_effect=fit):
             run_tick(self.folder,[])
             derived=run_derived(self.folder)
-        verify.assert_called_once()
-        self.assertEqual(json.loads(pointer.read_text())['artifact_sha256'],digest)
-        self.assertTrue(any(e.get('task')=='prospective_calibration' and 'did not replay' in str(e.get('detail')) for e in derived['errors']),derived['errors'])
+        self.assertEqual(calls,[False,True],'one sidecar fit for the report, one direct fit for the activation')
+        active=json.loads(pointer.read_text())['artifact_sha256']
+        installed=json.loads((self.folder/'model-artifacts'/(active+'.json')).read_text())['calibration']
+        status=json.loads((self.folder/'prospective-calibration-status.json').read_text())
+        return derived,active!=digest,installed,status
+
+    def test_activation_installs_the_fit_read_from_ledger_bytes_whatever_the_sidecar_fit_held(self):
+        # A final saved between the two reads makes them differ; the direct fit is the one installed, with no error.
+        direct=dict(status='ready',model_key='test',training_cutoff=NOW,evidence_kind='prospective_saved_forecast',
+            residual_evidence_sha256='ledger',sample_count=210,game_count=21,collection_errors=[])
+        derived,moved,installed,status=self.activation(direct)
+        self.assertEqual(derived['errors'],[])
+        self.assertTrue(moved)
+        self.assertEqual(installed['residual_evidence_sha256'],'ledger')
+        self.assertEqual(status['residual_evidence_sha256'],'ledger')
+        self.assertEqual(derived['prospective_calibration']['activation'],'installed')
+        self.assertEqual(derived['prospective_calibration']['sample_count'],210)
+
+    def test_activation_leaves_the_installed_calibration_when_the_ledger_read_has_nothing_new(self):
+        for direct,outcome in ((dict(status='ready',model_key='test',training_cutoff=NOW,residual_evidence_sha256='installed',
+                                     sample_count=190,game_count=19,collection_errors=[]),'same_as_installed'),
+                               (dict(status='not_ready',reason='insufficient_samples',model_key='test',training_cutoff=NOW,
+                                     residual_evidence_sha256='fewer',sample_count=90,game_count=9,collection_errors=[]),'not_ready')):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                derived,moved,installed,status=self.activation(direct)
+                self.assertEqual(derived['errors'],[])
+                self.assertFalse(moved)
+                self.assertEqual(installed['residual_evidence_sha256'],'installed')
+                self.assertEqual(derived['prospective_calibration']['activation'],outcome)
+
+    def test_ledger_bytes_that_fail_the_direct_read_are_reported(self):
+        direct=dict(status='ready',model_key='test',training_cutoff=NOW,residual_evidence_sha256='ledger',sample_count=205,
+            game_count=20,collection_errors=[dict(run_id='r1',reason='immutable forecast hash mismatch')])
+        derived,moved,installed,status=self.activation(direct)
+        self.assertEqual([e for e in derived['errors'] if e.get('task')=='prospective_calibration'],
+                         [dict(task='prospective_calibration',detail=dict(run_id='r1',reason='immutable forecast hash mismatch'))])
 
     def saved(self):
         with sqlite3.connect(self.folder/'forecast.sqlite') as conn:

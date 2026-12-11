@@ -188,44 +188,6 @@ def _selected_forecasts(db, model_key, cutoff, counts, excluded, errors, interva
     return {key: entry[1] for key, entry in selected.items()}
 
 
-def _known_at(raw):
-    """When a final archive's bytes were known: its latest row's ``known_at``."""
-    rows = json.loads(raw)
-    return max(parse_time(row["known_at"]) for row in rows) if rows else None
-
-
-def final_as_of(root, gid, cutoff):
-    """The game's final archive bytes as they stood at ``cutoff``, or None if it had none yet.
-
-    A tick replaces ``finals/<game>.json`` when the official box is revised, after
-    archiving the exact previous bytes under ``final-revisions/<game>/<sha256>.json``
-    (``player_sync._save_official_final``); a new final is written once. So the
-    current file is the answer when it was known by the cutoff, else the latest
-    archived version known by then. The sidecar fit and the activation's direct fit
-    read the files minutes apart during a slate; this keeps a final saved or revised
-    between the two reads from changing either one.
-    """
-    raw = (Path(root) / "finals" / (gid + ".json")).read_bytes()
-    known = _known_at(raw)
-    if known is not None and known <= cutoff:
-        return raw
-    best = None
-    folder = Path(root) / "final-revisions" / gid
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
-        if path.name.endswith(".provenance.json"):
-            continue
-        prior = path.read_bytes()
-        if hashlib.sha256(prior).hexdigest() != path.stem:
-            raise ValueError(f"archived final {path} does not match its name")
-        when = _known_at(prior)
-        if when is not None and when <= cutoff and (best is None or when > best[0]):
-            best = (when, prior)
-    if best is not None:
-        return best[1]
-    # An empty archive is returned for the identity check to reject.
-    return raw if known is None else None
-
-
 def collect_samples(directory, model_key, as_of, interval_family=None, *, direct=False):
     """Return prospective samples, exclusion audit and saved-interval scores.
 
@@ -288,11 +250,7 @@ def collect_samples(directory, model_key, as_of, interval_family=None, *, direct
             excluded["missing_final"] += len(predictions)
             continue
         try:
-            raw = final_as_of(root, gid, cutoff)
-            if raw is None:
-                # Saved after the cutoff: as of the cutoff the game had no final yet.
-                excluded["missing_final"] += len(predictions)
-                continue
+            raw = path.read_bytes()
             finals = json.loads(raw)
             validate_history(finals)
             if not finals or any(row["game_id"] != gid for row in finals):
@@ -366,6 +324,11 @@ def fit_prospective(directory, model_key, as_of, minimum_samples=200, minimum_ga
     Player observations within a game are dependent. The minimum game count is
     an additional readiness guard, not an independence or coverage guarantee.
     This function performs no publication, activation, or forecast writes.
+
+    The reports fit from the derived sidecar. An activation installs the ``direct``
+    fit: the ledger and final bytes read and verified on that one call, so a run or
+    a final saved while a slate is on is part of the fit, not a difference between
+    two reads.
     """
     if isinstance(minimum_games, bool) or not isinstance(minimum_games, int) or minimum_games < 1:
         raise ValueError("minimum_games must be a positive integer")
@@ -381,19 +344,3 @@ def fit_prospective(directory, model_key, as_of, minimum_samples=200, minimum_ga
     if artifact["game_count"] < minimum_games:
         artifact.update(status="not_ready", reason="insufficient_games", quantile=None)
     return artifact
-
-
-def verify_prospective_sources(directory, artifact, as_of):
-    """Fit ``artifact`` again from the ledger and final bytes read and verified on this call, never the derived sidecar.
-
-    An activation installs only a fit this reproduces exactly; it differs only when
-    the sidecar's facts no longer describe the ledger's bytes.
-    """
-    try:
-        again = fit_prospective(directory, artifact["model_key"], as_of, minimum_samples=artifact["minimum_samples"],
-                                minimum_games=artifact["minimum_games"], interval_family=artifact.get("interval_family"),
-                                direct=True)
-    except (KeyError, TypeError, ValueError):
-        return False
-    encode = lambda value: json.dumps(value, sort_keys=True, default=str)
-    return encode(again) == encode(artifact)

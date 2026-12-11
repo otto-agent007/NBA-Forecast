@@ -312,9 +312,18 @@ process that opens the sidecar) then re-hashes the `max(32, ceil(live runs /
 checked again within about a day; fewer rebuilds stretch that cycle. A run
 whose bytes or stored digests changed is extracted again and its reports show
 the mismatch as they always did. Calibration activations do not trust the
-sidecar: before installing a ready interval or margin correction, the service
-fits it again from the ledger and final bytes read and verified on that call,
-and installs it only if the two fits agree. A verified official final page is
+sidecar: the sidecar fit only says when there is something new, and what the
+service installs is fitted from the ledger and final bytes read and verified
+on that one call (an interval calibration at its own cutoff; a margin window
+once, saved as that window's result). Until 2026-12-11 the service installed
+the sidecar fit only if a second, direct fit equalled it; the two reads are
+minutes apart on a slate, so a final or a run saved between them failed the
+comparison (`Ready calibration did not replay ...`: 48 rebuilds on 19 dates
+from 11-12 to 12-10, `scripts/research/calibration_error_census.py`).
+`prospective_calibration.activation` in the report says what a direct
+read led to (`installed`, `same_as_installed`, `not_ready`); `same_as_installed`
+on every rebuild would mean the sidecar reports evidence the ledger does not
+hold. A verified official final page is
 kept only while the final file and the archived page and provenance files are
 unchanged on disk; a failed page check is never kept. The file is disposable:
 deleting it, or deploying other code, costs the next rebuild a full extraction
