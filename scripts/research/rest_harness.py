@@ -11,7 +11,10 @@ function production reads (`backtest._calendar`).
 
 Prints the slope of the reference's miss (actual - location) on home_b2b - away_b2b (and on each
 side separately), the size it implies, and the paired change in margin MAE and winner Brier for a
-few sizes. The +- is ONE standard error clustered by Eastern game date. The re-scored winner
+few sizes. With --complete-calendar the flags also see the regular-season games the player history
+has and team-games lacks (27 in 2025-26, none in the other two seasons); the replay itself does not,
+so this shows what that gap costs the measurement. The +- is ONE standard error clustered by Eastern
+game date. The re-scored winner
 probability uses a normal approximation shifted by the location change (the replay's discrete
 distribution excludes ties); the player rows are not re-scored (`scoreline.reconcile` moves them
 with the margin, so the replay must still be run).
@@ -37,32 +40,60 @@ from nba_forecast.validation import parse_time  # noqa: E402
 W = PARAMETERS['rating_weight']
 TEAM_GAMES = ('espn-season-2023-24/team-games.json.gz', 'espn-season-2024-25/team-games.json.gz',
               'model-upgrade-2026-10-23/team-games.json.gz')
+HISTORY = ('espn-season-2023-24/history.json.gz', 'espn-season-2024-25/history.json.gz',
+           'regular-season-expanded-2026-10-22/history.json.gz')
 
 
-def flags(datasets):
-    """game_id -> (home_b2b, away_b2b, Eastern date, season) from each season's own calendar."""
-    out = {}
-    for name in TEAM_GAMES:
+def _history_only(path, records):
+    """Regular-season games the player history has and team-games lacks, in the calendar's shape, by season."""
+    known = {r['game_id'] for r in records}
+    found = {}
+    for r in json.load(gzip.open(path)):
+        if r['game_id'] not in known and r.get('season_type') == 'Regular Season':
+            found.setdefault(r['game_id'], dict(season=r.get('season'), time=r['game_time'], teams=set()))['teams'].add(r['team_id'])
+    out = defaultdict(list)
+    for gid, g in found.items():
+        if len(g['teams']) == 2:
+            # Which of the two was at home is not in the history; a back-to-back flag does not need it.
+            first, second = sorted(g['teams'])
+            out[g['season']].append(dict(game_id=gid, start_time=g['time'], status='final', home_team_id=first,
+                                         away_team_id=second, venue=dict(timezone=None)))
+    return out
+
+
+def flags(datasets, complete=False):
+    """game_id -> (home_b2b, away_b2b, Eastern date, season) from each season's own calendar.
+
+    ``complete`` adds the games only the player history has; they get no flags of their own.
+    Returns the flags and how many games were added.
+    """
+    out, added = {}, 0
+    for name, history in zip(TEAM_GAMES, HISTORY):
         records = json.load(gzip.open(datasets / name))
+        extra = _history_only(datasets / history, records) if complete else {}
         by_season = defaultdict(list)
         for r in records:
             by_season[r.get('season')].append(r)
         for season, rs in by_season.items():
             calendar = _calendar(rs)
+            fillers = {g['game_id'] for g in extra.get(season, [])}
+            calendar['games'] += extra.get(season, [])
+            added += len(fillers)
             # game_context scans the whole calendar per call; index each team's prior games once instead.
             games = sorted(calendar['games'], key=lambda g: parse_time(g['start_time']))
             last_day = {}
             for g in games:
                 day = parse_time(g['start_time']).astimezone(EASTERN).date()
                 ctx = {t: (last_day.get(t) is not None and (day - last_day[t]).days == 1) for t in (g['home_team_id'], g['away_team_id'])}
-                out[g['game_id']] = (ctx[g['home_team_id']], ctx[g['away_team_id']], day.isoformat(), season)
+                if g['game_id'] not in fillers:
+                    out[g['game_id']] = (ctx[g['home_team_id']], ctx[g['away_team_id']], day.isoformat(), season)
                 for t in (g['home_team_id'], g['away_team_id']):
                     last_day[t] = day
             # Spot-check the shortcut against the production function on a few games.
-            for g in games[200:205]:
+            for g in [g for g in games if g['game_id'] not in fillers][200:205]:
                 ref = game_context(calendar, g['game_id'])
                 assert (ref[g['home_team_id']]['back_to_back'], ref[g['away_team_id']]['back_to_back']) == out[g['game_id']][:2]
-    return out
+    return out, added
 
 
 def clustered(values, labels):
@@ -83,9 +114,24 @@ def main():
     ap.add_argument('--reference', required=True)
     ap.add_argument('--datasets', default=str(HERE.parent.parent / 'datasets'))
     ap.add_argument('--sizes', default='0.5,1.0,1.5,2.0')
+    ap.add_argument('--complete-calendar', action='store_true',
+                    help="also count the games only the player history has as a team's game the night before")
     a = ap.parse_args()
     ref = json.load(gzip.open(Path(a.reference) / 'rows.json.gz'))
-    f = flags(Path(a.datasets))
+    f, added = flags(Path(a.datasets), a.complete_calendar)
+    if a.complete_calendar:
+        replayed, _ = flags(Path(a.datasets))
+        scored = [g[0] for g in ref['games'] if g[0] in f and g[3] is not None]
+        by_season = defaultdict(lambda: [0, 0, 0])
+        for gid in scored:
+            count = by_season[f[gid][3]]
+            count[0] += sum(f[gid][:2])
+            count[1] += sum(x != y for x, y in zip(f[gid][:2], replayed[gid][:2]))
+            count[2] += (f[gid][0] - f[gid][1]) != (replayed[gid][0] - replayed[gid][1])
+        print(f'calendar completed from the player history: {added} games added')
+        for season, (team_b2b, wrong, games) in sorted(by_season.items()):
+            print(f'  {season}: {team_b2b} team back-to-backs in the scored games; the replay calendar reads {wrong} of them as rested, '
+                  f'changing home minus away in {games} games')
     rows = []
     for gid, home, away, loc, actual, sd, p in ref['games']:
         if gid not in f or loc is None:
