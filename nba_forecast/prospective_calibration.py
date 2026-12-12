@@ -324,6 +324,11 @@ def fit_prospective(directory, model_key, as_of, minimum_samples=200, minimum_ga
     Player observations within a game are dependent. The minimum game count is
     an additional readiness guard, not an independence or coverage guarantee.
     This function performs no publication, activation, or forecast writes.
+
+    The reports fit from the derived sidecar. An activation installs the ``direct``
+    fit: the ledger and final bytes read and verified on that one call, so a run or
+    a final saved while a slate is on is part of the fit, not a difference between
+    two reads.
     """
     if isinstance(minimum_games, bool) or not isinstance(minimum_games, int) or minimum_games < 1:
         raise ValueError("minimum_games must be a positive integer")
@@ -339,19 +344,3 @@ def fit_prospective(directory, model_key, as_of, minimum_samples=200, minimum_ga
     if artifact["game_count"] < minimum_games:
         artifact.update(status="not_ready", reason="insufficient_games", quantile=None)
     return artifact
-
-
-def verify_prospective_sources(directory, artifact, as_of):
-    """Fit ``artifact`` again from the ledger and final bytes read and verified on this call, never the derived sidecar.
-
-    An activation installs only a fit this reproduces exactly; it differs only when
-    the sidecar's facts no longer describe the ledger's bytes.
-    """
-    try:
-        again = fit_prospective(directory, artifact["model_key"], as_of, minimum_samples=artifact["minimum_samples"],
-                                minimum_games=artifact["minimum_games"], interval_family=artifact.get("interval_family"),
-                                direct=True)
-    except (KeyError, TypeError, ValueError):
-        return False
-    encode = lambda value: json.dumps(value, sort_keys=True, default=str)
-    return encode(again) == encode(artifact)

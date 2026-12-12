@@ -1472,27 +1472,43 @@ def _derived_reports(folder,db,schedule,active_model,model_digest,report):
     atomic_json(folder/'performance.json',performance)
     atomic_json(folder/'benchmarks.json',benchmark_report(db,performance))
     if active_model:
-        from .prospective_calibration import fit_prospective, verify_prospective_sources
-        from .prospective_margin_calibration import fit_prospective_margin, verify_margin_calibration_sources
+        from .prospective_calibration import fit_prospective
+        from .prospective_margin_calibration import fit_prospective_margin, validate_margin_calibration
         from .margins import CALIBRATION_FAMILY
         from .enhancements import install_artifact
-        assessed_at=_now()
-        assessed=fit_prospective(folder,active_model['model_key'],assessed_at,interval_family=INTERVAL_FAMILY)
-        atomic_json(folder/'prospective-calibration-status.json',assessed)
-        report['prospective_calibration']={k:assessed.get(k) for k in ('status','sample_count','game_count','minimum_games','reason')}
-        report['errors'].extend(dict(task='prospective_calibration',detail=e) for e in assessed.get('collection_errors',[]))
-        if assessed['status']=='ready' and assessed.get('residual_evidence_sha256')!=(active_model.get('calibration') or {}).get('residual_evidence_sha256'):
-            # The fit read the derived sidecar; an activation is fitted again from the ledger and final bytes.
-            if verify_prospective_sources(folder,assessed,assessed_at):
+        assessed=fit_prospective(folder,active_model['model_key'],_now(),interval_family=INTERVAL_FAMILY)
+        installed=(active_model.get('calibration') or {}).get('residual_evidence_sha256')
+        activation=None
+        if assessed['status']=='ready' and assessed.get('residual_evidence_sha256')!=installed:
+            # That fit read the derived sidecar. What is installed is fitted from the ledger and final
+            # bytes, read and verified on this one call at its own cutoff: a run or a final saved since
+            # the first read (minutes apart on a slate) is part of this fit, not a failed comparison.
+            assessed=fit_prospective(folder,active_model['model_key'],_now(),interval_family=INTERVAL_FAMILY,direct=True)
+            if assessed.get('collection_errors'):
+                # A run whose bytes fail their hash is skipped, and the selection then falls back to an
+                # older run for its players: reported below, never installed.
+                activation='collection_errors'
+            elif assessed['status']!='ready':
+                activation='not_ready'
+            elif assessed.get('residual_evidence_sha256')==installed:
+                activation='same_as_installed'
+            else:
                 updated=deepcopy(active_model)
                 updated['calibration']=assessed
                 updated['known_at']=_now()
                 digest=install_artifact(folder,updated)
+                activation='installed_not_activated'
                 if _activate(folder,model_digest,digest,report):
                     active_model,model_digest=updated,digest
-            else:
-                report['errors'].append(dict(task='prospective_calibration',
-                    detail='Ready calibration did not replay against the ledger and final bytes read directly'))
+                    activation='installed'
+        atomic_json(folder/'prospective-calibration-status.json',assessed)
+        report['prospective_calibration']={k:assessed.get(k) for k in ('status','sample_count','game_count','minimum_games','reason')}
+        # None: the report's fit had nothing new. Otherwise what the direct read led to: installed,
+        # installed_not_activated (a deploy moved the activation meanwhile), same_as_installed, not_ready or
+        # collection_errors. same_as_installed on every rebuild means the sidecar keeps reporting evidence
+        # the ledger does not hold.
+        report['prospective_calibration']['activation']=activation
+        report['errors'].extend(dict(task='prospective_calibration',detail=e) for e in assessed.get('collection_errors',[]))
         margin_assessed=fit_prospective_margin(folder,CALIBRATION_FAMILY,_now())
         atomic_json(folder/'prospective-margin-calibration-status.json',margin_assessed)
         report['prospective_margin_calibration']={k:margin_assessed.get(k) for k in ('status','reason','sample_count','training_games','validation_games')}
@@ -1500,16 +1516,19 @@ def _derived_reports(folder,db,schedule,active_model,model_digest,report):
                                 for e in margin_assessed.get('collection_errors',[]))
         if (margin_assessed['status']=='ready' and
                 margin_assessed.get('evidence_sha256')!=(active_model.get('margin_calibration') or {}).get('evidence_sha256')):
-            if verify_margin_calibration_sources(folder,margin_assessed):
+            # A window's one fit was made from the ledger and final bytes read directly (fit_prospective_margin);
+            # the saved attempt is installed if it still recomputes from its own frozen evidence.
+            known=_now()
+            if validate_margin_calibration(margin_assessed,CALIBRATION_FAMILY,known):
                 updated=deepcopy(active_model)
                 updated['margin_calibration']=margin_assessed
-                updated['known_at']=_now()
+                updated['known_at']=known
                 digest=install_artifact(folder,updated)
                 if _activate(folder,model_digest,digest,report):
                     active_model,model_digest=updated,digest
             else:
                 report['errors'].append(dict(task='prospective_margin_calibration',
-                    detail='Ready correction did not replay against saved forecasts and original finals'))
+                    detail='Ready correction does not recompute from its saved evidence'))
         atomic_json(folder/'model-status.json',dict(model_version=active_model['model_version'],
             model_key=active_model['model_key'],artifact_sha256=model_digest,known_at=active_model['known_at'],
             validation=active_model.get('validation_report'),prospective=assessed,

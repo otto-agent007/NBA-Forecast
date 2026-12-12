@@ -237,19 +237,42 @@ class ProspectiveCalibrationTests(unittest.TestCase):
         self.assertEqual(groups["prospective"]["mean_width"], 6)
         self.assertEqual(groups["heuristic"]["mean_width"], 40)
 
-    def test_activation_replay_reads_ledger_bytes_not_the_derived_sidecar(self):
-        from nba_forecast.prospective_calibration import verify_prospective_sources
+    def test_activation_fit_reads_ledger_bytes_not_the_derived_sidecar(self):
         players = [f"p{i}" for i in range(9)]
         self.run_row(rows=[prediction(pid) for pid in players])
         self.finals([actual(pid) for pid in players])
         artifact = fit_prospective(self.directory, MODEL, AS_OF, minimum_samples=1, minimum_games=1)
         self.assertEqual(artifact["status"], "ready")
-        self.assertTrue(verify_prospective_sources(self.directory, artifact, AS_OF))
+        direct = fit_prospective(self.directory, MODEL, AS_OF, minimum_samples=1, minimum_games=1, direct=True)
+        self.assertEqual(direct, artifact)
         # The run's bytes change outside the store after this rebuild extracted its facts.
         with sqlite3.connect(self.db) as conn:
             conn.execute("DROP TRIGGER runs_no_update")
             conn.execute("UPDATE run_records SET forecast_json=forecast_json||' ' WHERE run_id='r1'")
-        self.assertFalse(verify_prospective_sources(self.directory, artifact, AS_OF))
+        # The sidecar still describes the run it extracted; the direct read meets the bytes as they are.
+        self.assertEqual(fit_prospective(self.directory, MODEL, AS_OF, minimum_samples=1, minimum_games=1), artifact)
+        direct = fit_prospective(self.directory, MODEL, AS_OF, minimum_samples=1, minimum_games=1, direct=True)
+        self.assertEqual(direct["status"], "not_ready")
+        self.assertEqual(direct["sample_count"], 0)
+        self.assertEqual([e["reason"] for e in direct["collection_errors"]], ["immutable forecast hash mismatch"])
+
+    def test_activation_fit_includes_what_was_saved_since_the_sidecar_fit(self):
+        # During a slate a final is saved, or revised, minutes after the report's fit read the finals.
+        # The direct fit is one read at its own cutoff: the newer state is its evidence, with no error.
+        players = [f"p{i}" for i in range(9)]
+        self.run_row(rows=[prediction(pid) for pid in players] + [prediction("q", game_id="g2")])
+        self.finals([actual(pid) for pid in players])
+        first = fit_prospective(self.directory, MODEL, AS_OF, minimum_samples=1, minimum_games=1)
+        self.assertEqual((first["status"], first["game_count"]), ("ready", 1))
+        late, later = "2026-01-10T12:05:00Z", "2026-01-10T12:10:00Z"
+        self.finals([actual(pid, known_at=late, minutes=31) for pid in players])  # a revision
+        self.finals([actual("q", game_id="g2", known_at=late)], game_id="g2")      # a game's first final
+        direct = fit_prospective(self.directory, MODEL, later, minimum_samples=1, minimum_games=1, direct=True)
+        self.assertEqual((direct["status"], direct["game_count"], direct["collection_errors"]), ("ready", 2, []))
+        self.assertNotEqual(direct["residual_evidence_sha256"], first["residual_evidence_sha256"])
+        # The next report's fit, through the sidecar, is the same evidence.
+        again = fit_prospective(self.directory, MODEL, later, minimum_samples=1, minimum_games=1)
+        self.assertEqual(again["residual_evidence_sha256"], direct["residual_evidence_sha256"])
 
 
 if __name__ == "__main__":

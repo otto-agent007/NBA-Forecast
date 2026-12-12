@@ -64,7 +64,7 @@ def timed(module, name):
             t[1] += time.process_time() - c
     setattr(module, name, wrapper)
 for module, name in ((ops, 'performance_report'), (ops, 'benchmark_report'), (ops, 'market_report'), (pc, 'fit_prospective'),
-                     (pmc, 'fit_prospective_margin'), (pmc, 'verify_margin_calibration_sources'), (pg, 'build_postgames'),
+                     (pmc, 'fit_prospective_margin'), (pg, 'build_postgames'),
                      (dr, 'build_daily_reviews')):
     timed(module, name)
 package = None

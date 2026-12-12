@@ -202,21 +202,22 @@ class ProspectiveMarginTests(unittest.TestCase):
         self.assertEqual(repaired['errors'],[])
         self.assertEqual(len(repaired['samples']),1)
 
-    def test_promotion_reads_ledger_bytes_not_the_derived_sidecar(self):
-        from nba_forecast.prospective_margin_calibration import verify_margin_calibration_sources
+    def test_window_is_fitted_from_ledger_bytes_not_the_derived_sidecar(self):
+        from nba_forecast.prospective_margin_calibration import saved_attempts
         self.run_row(margin=distribution('0022600001'))
         self.final()
-        collected=collect_margin_samples(self.folder,FAMILY,ASOF)
-        self.assertEqual(len(collected['samples']),1)
-        artifact=dict(margin_family=FAMILY,training_cutoff=ASOF,window_index=0,
-                      evidence_samples=collected['samples'],evidence_sha256=_sha(collected['samples']))
-        with patch('nba_forecast.prospective_margin_calibration.validate_margin_calibration',return_value=True):
-            self.assertTrue(verify_margin_calibration_sources(self.folder,artifact))
-            # The run's bytes change outside the store after this rebuild extracted its facts.
-            with sqlite3.connect(self.folder/'forecast.sqlite') as db:
-                db.execute('DROP TRIGGER runs_no_update')
-                db.execute("UPDATE run_records SET forecast_json=forecast_json||' ' WHERE run_id='first'")
-            self.assertFalse(verify_margin_calibration_sources(self.folder,artifact))
+        self.assertEqual(len(collect_margin_samples(self.folder,FAMILY,ASOF)['samples']),1)
+        # The run's bytes change outside the store after this rebuild extracted its facts.
+        with sqlite3.connect(self.folder/'forecast.sqlite') as db:
+            db.execute('DROP TRIGGER runs_no_update')
+            db.execute("UPDATE run_records SET forecast_json=forecast_json||' ' WHERE run_id='first'")
+        sidecar=collect_margin_samples(self.folder,FAMILY,ASOF)
+        self.assertEqual((len(sidecar['samples']),sidecar['errors']),(1,[]))
+        with patch('nba_forecast.prospective_margin_calibration.WINDOW_GAMES',1):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual((status['status'],status['reason']),('not_ready','collection_errors'))
+        self.assertEqual([e['reason'] for e in status['collection_errors']],['Immutable run hash differs'])
+        self.assertEqual(saved_attempts(self.folder,FAMILY)[0],[],'nothing is saved from a failed direct read')
 
     def test_official_page_score_must_match_saved_final(self):
         self.run_row(margin=distribution('0022600001'))
@@ -246,7 +247,7 @@ class ProspectiveMarginTests(unittest.TestCase):
         self.assertEqual(len(collect_margin_samples(self.folder,FAMILY,ASOF)['samples']),1)
 
     def test_fit_uses_chronological_training_and_later_validation(self):
-        from nba_forecast.prospective_margin_calibration import validate_margin_calibration, verify_margin_calibration_sources
+        from nba_forecast.prospective_margin_calibration import validate_margin_calibration
         rows=[sample(i) for i in range(112)]
         collected=dict(samples=rows,counts=dict(selected_games=112,matched_games=112),exclusions={},errors=[])
         with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=collected):
@@ -259,16 +260,97 @@ class ProspectiveMarginTests(unittest.TestCase):
         self.assertEqual((result['margin_family'],result['model_keys']),(FAMILY,[MODEL]))
         self.assertTrue(validate_margin_calibration(result,FAMILY,ASOF))
         self.assertFalse(validate_margin_calibration(result,'other-method|'+SETTLEMENT,ASOF))
-        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=collected):
-            self.assertTrue(verify_margin_calibration_sources(self.folder,result))
         forged=dict(result,location_bias=8.)
         self.assertFalse(validate_margin_calibration(forged,FAMILY,ASOF))
         forged=dict(result,evidence_sha256='0'*64)
         self.assertFalse(validate_margin_calibration(forged,FAMILY,ASOF))
-        altered=dict(rows[0],actual_home_margin=23)
+        forged=dict(result,evidence_samples=[dict(rows[0],actual_home_margin=23),*rows[1:]])
+        self.assertFalse(validate_margin_calibration(forged,FAMILY,ASOF))
+
+    def collected(self,values):
+        return dict(samples=values,counts=dict(selected_games=len(values),matched_games=len(values)),exclusions={},errors=[])
+
+    def test_window_verdict_stands_when_its_finals_are_revised(self):
+        # Production, 2026-12-10: the 112th final arrived, the window was fitted, and four of its
+        # finals were revised within the hour (new known_at and bytes, same scores). Every later
+        # fit answered window_changed_after_first_attempt instead of the window's own verdict.
+        rows=[sample(i) for i in range(112)]
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected(rows)):
+            first=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(first['status'],'ready')
+        revised=[dict(r,actuals_sha256='c'*64,
+                      actual_known_at=(datetime.fromisoformat(r['actual_known_at'])+timedelta(minutes=30)).isoformat())
+                 if i>=108 else r for i,r in enumerate(rows)]
+        more=[sample(i) for i in range(112,120)]
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected(revised+more)):
+            second=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(second,first)
+        self.assertEqual(second['evidence_samples'],rows)
+
+    def test_next_window_holds_only_games_no_earlier_window_tested(self):
+        from nba_forecast.prospective_margin_calibration import saved_attempts
+        rows=[sample(i) for i in range(223)]
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected(rows[:112])):
+            first=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        # A final that arrives late for an early game sorts ahead of the first window's games.
+        early=datetime(2026,10,30,20,tzinfo=timezone.utc)
+        late=dict(sample(900),game_time=early.isoformat(),forecast_created_at=(early-timedelta(hours=1)).isoformat(),
+                  actual_known_at=(early+timedelta(hours=3)).isoformat())
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected([late]+rows[:222])):
+            waiting=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(waiting,first,'111 untested games: the first window is still the latest verdict')
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected([late]+rows)):
+            second=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(second['window_index'],1)
+        self.assertEqual([r['game_id'] for r in second['evidence_samples']],[late['game_id']]+[r['game_id'] for r in rows[112:223]])
+        self.assertFalse({r['game_id'] for r in first['evidence_samples']}&{r['game_id'] for r in second['evidence_samples']})
+        self.assertEqual([a['window_index'] for a in saved_attempts(self.folder,FAMILY)[0]],[0,1])
+
+    def test_direct_read_with_other_games_saves_nothing_and_is_tried_again(self):
+        from nba_forecast.prospective_margin_calibration import saved_attempts
+        rows=[sample(i) for i in range(120)]
+        # The sidecar read sees 120 finals. While the ledger is read, game 5's final is revised (known after
+        # the cutoff, so the direct read drops it): the first 112 it finds would skip game 5 and take game 112.
+        reads=lambda dropped:(lambda directory,family,as_of,direct=False:self.collected(
+            [r for i,r in enumerate(rows) if not (direct and i==dropped)]))
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',side_effect=reads(5)):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual((status['status'],status['reason'],status['sample_count']),('not_ready','window_differs_on_direct_read',119))
+        self.assertEqual(saved_attempts(self.folder,FAMILY)[0],[])
+        # The same when the direct read comes up short of a window.
         with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',
-                   return_value=dict(collected,samples=[altered,*rows[1:]])):
-            self.assertFalse(verify_margin_calibration_sources(self.folder,result))
+                   side_effect=lambda directory,family,as_of,direct=False:self.collected(rows[:111] if direct else rows[:112])):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual((status['reason'],saved_attempts(self.folder,FAMILY)[0]),('window_differs_on_direct_read',[]))
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',side_effect=reads(None)):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual((status['status'],status['window_index']),('ready',0))
+        self.assertEqual([r['game_id'] for r in status['evidence_samples']],[r['game_id'] for r in rows[:112]])
+        self.assertEqual(len(saved_attempts(self.folder,FAMILY)[0]),1)
+
+    def test_attempt_saved_past_a_gap_by_earlier_code_still_counts(self):
+        # Before 2026-12-11 a window was saved under its position among all samples: 1.json could exist without 0.json.
+        from nba_forecast.prospective_margin_calibration import saved_attempts,_fit_window
+        import hashlib as _hashlib
+        rows=[sample(i) for i in range(336)]
+        legacy=dict(window_index=1,evidence_samples=rows[112:224],**_fit_window(rows[112:224],FAMILY,ASOF))
+        root=self.folder/'margin-calibration-attempts'/_hashlib.sha256(FAMILY.encode()).hexdigest()
+        root.mkdir(parents=True)
+        (root/'1.json').write_text(json.dumps(legacy))
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',return_value=self.collected(rows[:230])):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(status['window_index'],2,'the next free index, never the gap')
+        tested={r['game_id'] for r in legacy['evidence_samples']}
+        self.assertFalse(tested&{r['game_id'] for r in status['evidence_samples']})
+        self.assertEqual([a['window_index'] for a in saved_attempts(self.folder,FAMILY)[0]],[1,2])
+
+    def test_window_evidence_is_the_direct_read(self):
+        rows=[sample(i) for i in range(112)]
+        direct_rows=[dict(r,actuals_sha256='d'*64) for r in rows]
+        with patch('nba_forecast.prospective_margin_calibration.collect_margin_samples',
+                   side_effect=lambda directory,family,as_of,direct=False:self.collected(direct_rows if direct else rows)):
+            status=fit_prospective_margin(self.folder,FAMILY,ASOF)
+        self.assertEqual(status['evidence_samples'],direct_rows)
 
     def test_failed_fixed_validation_window_cannot_pass_by_adding_games(self):
         rows=[dict(sample(i),actual_home_margin=15 if i<64 else -15) for i in range(112)]
