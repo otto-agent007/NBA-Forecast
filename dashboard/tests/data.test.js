@@ -91,6 +91,10 @@ test("stale successful ticks are not live", () => {
   // 01:45 PST is 09:45Z; at 06:00 PST (14:00Z) the overnight pause is expected.
   assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T14:00:00Z")).label,
     "Runner paused overnight (02:00–08:00 Pacific)");
+  // One that stopped at 23:00 PST (07:00Z) is stale at 03:00 PST (11:00Z), not paused.
+  assert.equal(health(done("2026-12-13T07:00:00Z"), Date.parse("2026-12-13T11:00:00Z")).kind, "warn");
+  // The 01:45 tick seen at 02:10 PST (10:10Z): paused, not stale.
+  assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T10:10:00Z")).kind, "good");
   // A runner that stopped in the afternoon is still stale at 06:00.
   assert.equal(health(done("2026-12-12T23:00:00Z"), Date.parse("2026-12-13T14:00:00Z")).kind, "warn");
   // Past 08:20 PST (16:20Z) without the 08:00 tick: stale.
