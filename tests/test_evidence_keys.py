@@ -369,6 +369,35 @@ class LeagueInputTests(unittest.TestCase):
         (folder / 'market/game-lines' / (GAME + '.jsonl')).write_text('{}\n{}\n')
         self.assertEqual(operations._league_inputs(folder, [], later), before, 'no market line, even of a tipped game, is a forecast input')
 
+    def test_shot_files_are_read_once_per_stamp_with_the_same_fingerprint(self):
+        import hashlib, json, os
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shots = folder / 'shots'
+        shots.mkdir()
+        (shots / 'a.json').write_text(json.dumps(dict(shots=[1])))
+        (shots / 'b.json').write_text(json.dumps(dict(missing_reason='pending')))
+        (shots / 'c.json').write_text('not json')
+        def direct():
+            out = []
+            for path in sorted(shots.glob('*.json')):
+                try:
+                    raw = path.read_bytes()
+                    if json.loads(raw).get('missing_reason'):
+                        continue
+                    out.append((path.name, hashlib.sha256(raw).hexdigest()))
+                except (ValueError, OSError, AttributeError):
+                    out.append((path.name, None))
+            return out
+        self.assertEqual(operations._shot_digests(folder), direct())
+        expected = direct()
+        with patch.object(Path, 'read_bytes', side_effect=OSError('read again')):
+            self.assertEqual(operations._shot_digests(folder)[:1], expected[:1], 'an unchanged file is not read again')
+        (shots / 'b.json').write_text(json.dumps(dict(shots=[2])))
+        os.utime(shots / 'b.json', ns=(1, 1))
+        self.assertEqual(operations._shot_digests(folder), direct(), 'a rewritten pending file is read again')
+        (folder / operations.SHOT_DIGESTS).write_text('{broken')
+        self.assertEqual(operations._shot_digests(folder), direct(), 'an unreadable record only costs a read')
+
 
 if __name__ == '__main__':
     unittest.main()

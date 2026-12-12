@@ -183,6 +183,39 @@ class OfficialOutcomeDiscoveryTests(unittest.TestCase):
             self.assertEqual(report['source_games_attempted'],0)
             self.assertEqual(report['environment_updates'],['0022600001'])
 
+    def test_a_checked_final_is_not_checked_again_until_it_or_its_record_changes(self):
+        import os
+        from nba_forecast import outcome_sync
+        page,game,meta=complete_official_fixture()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d,'roster.json').write_text(json.dumps({'players':[]}))
+            schedule={'season':'2026-27','games':[game]}
+            with patch('nba_forecast.outcome_sync.fetch_espn_final',side_effect=ValueError('ESPN unavailable')), \
+                    patch('nba_forecast.outcome_sync.fetch_official_game_page',return_value=(page,meta),create=True):
+                sync_finished_games(d,schedule,[],'2026-10-21T00:01:00Z')
+            sync_finished_games(d,schedule,[],'2026-10-22T00:00:00Z')
+            real=outcome_sync._validate_cached_final_identity
+            calls=[]
+            def counted(*args):
+                calls.append(1)
+                return real(*args)
+            with patch('nba_forecast.outcome_sync._validate_cached_final_identity',side_effect=counted):
+                report=sync_finished_games(d,schedule,[],'2026-10-23T00:00:00Z')
+                self.assertEqual((len(calls),report['errors'],report['environment_updates']),(0,[],[]))
+                final=Path(d,'finals/0022600001.json')
+                os.utime(final,ns=(1,1))
+                report=sync_finished_games(d,schedule,[],'2026-10-23T00:01:00Z')
+                self.assertEqual((len(calls),report['environment_updates']),(1,[]),'a rewritten final is checked again')
+                for path in Path(d,'environment-finals/records').glob('*.json'):
+                    path.unlink()
+                report=sync_finished_games(d,schedule,[],'2026-10-23T00:02:00Z')
+                self.assertEqual((len(calls),report['environment_updates']),(2,['0022600001']),'a missing record is rebuilt')
+                moved=dict(game,start_time='2026-10-20T01:00:00Z')
+                report=sync_finished_games(d,{'season':'2026-27','games':[moved]},[],'2026-10-23T00:03:00Z')
+                self.assertEqual((len(calls),len(report['errors'])),(3,1),'a changed game identity is checked again')
+                report=sync_finished_games(d,{'season':'2026-27','games':[moved]},[],'2026-10-23T00:04:00Z')
+                self.assertEqual((len(calls),len(report['errors'])),(4,1),'a failed check is reported every run')
+
     def test_default_tick_attempts_at_most_four_source_games_and_honors_retry_times(self):
         _,base,_=complete_official_fixture()
         games=[dict(base,game_id=f'002260000{i+1}',start_time=f'2026-10-{18+i:02d}T00:00:00Z') for i in range(6)]

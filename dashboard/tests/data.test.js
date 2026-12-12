@@ -84,6 +84,17 @@ test("stale successful ticks are not live", () => {
     ).kind,
     "warn",
   );
+  const done = (at) => ({ status: "complete", finished_at: at });
+  // Tick every 15 minutes: a heartbeat 16 minutes old is on time, 25 minutes late.
+  assert.equal(health(done("2026-12-12T21:00:05Z"), Date.parse("2026-12-12T21:16:00Z")).kind, "good");
+  assert.equal(health(done("2026-12-12T21:00:05Z"), Date.parse("2026-12-12T21:25:00Z")).label, "Runner heartbeat stale");
+  // 01:45 PST is 09:45Z; at 06:00 PST (14:00Z) the overnight pause is expected.
+  assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T14:00:00Z")).label,
+    "Runner paused overnight (02:00–08:00 Pacific)");
+  // A runner that stopped in the afternoon is still stale at 06:00.
+  assert.equal(health(done("2026-12-12T23:00:00Z"), Date.parse("2026-12-13T14:00:00Z")).kind, "warn");
+  // Past 08:20 PST (16:20Z) without the 08:00 tick: stale.
+  assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T16:25:00Z")).kind, "warn");
 });
 test("Pacific dates and upcoming slate selection", () => {
   assert.equal(dateKey("2026-10-22T02:00:00Z"), "2026-10-21");

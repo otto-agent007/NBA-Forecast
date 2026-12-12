@@ -30,6 +30,7 @@ class ServiceInstallerTests(unittest.TestCase):
             self.assertIn(f'derived --directory "{repo/"operations"}"',(units/'nba-derived.service').read_text())
             self.assertIn(f'capture --directory "{repo/"operations"}"',(units/'nba-capture.service').read_text())
             self.assertIn('OnCalendar=*-*-* *:*:45',(units/'nba-capture.timer').read_text())
+            self.assertIn('OnCalendar=*-*-* 00,01,08..23:00/15:00 America/Los_Angeles',(units/'nba-forecast.timer').read_text())
             self.assertEqual(sorted(p.name for p in units.iterdir()),
                              ['nba-capture.service','nba-capture.timer','nba-dashboard.service','nba-derived.service','nba-derived.timer',
                               'nba-forecast.service','nba-forecast.timer'])

@@ -356,7 +356,52 @@ def _stamps(paths):
     return sorted(out)
 
 
-def _league_inputs(folder,history,now):
+SHOT_DIGESTS='cache/shot-digests.json'
+
+
+def _shot_digests(folder):
+    """``(name, sha256)`` of each collected shot file, ``None`` for an unreadable one, pending ones left out.
+
+    Each file is read once per size and modification time (``cache/shot-digests.json``);
+    a missing or unreadable record only means the files are read again.
+    """
+    path=folder/SHOT_DIGESTS
+    try:
+        saved=json.loads(path.read_text())
+        known=saved if isinstance(saved,dict) else {}
+    except (OSError,ValueError):
+        known={}
+    current={}
+    shots=[]
+    for item in sorted((folder/'shots').glob('*.json')):
+        try:
+            info=item.stat()
+            stamp=[info.st_size,info.st_mtime_ns]
+        except OSError:
+            stamp=None
+        entry=known.get(item.name)
+        if stamp is not None and isinstance(entry,list) and len(entry)==2 and entry[0]==stamp and (entry[1] is False or isinstance(entry[1],str)):
+            digest=entry[1]
+        else:
+            try:
+                raw=item.read_bytes()
+                digest=False if json.loads(raw).get('missing_reason') else hashlib.sha256(raw).hexdigest()
+            except (ValueError,OSError,AttributeError):
+                shots.append((item.name,None))
+                continue
+        if stamp is not None:
+            current[item.name]=[stamp,digest]
+        if digest is not False:  # Pending (a retry rewrites it): neither shot profiles nor shot quality read it.
+            shots.append((item.name,digest))
+    if current!=known:
+        try:
+            atomic_json(path,current)
+        except (OSError,ValueError):
+            pass
+    return shots
+
+
+def _league_inputs(folder,history,now,history_digest=None):
     """Fingerprint of the league-wide sources every game's preparation reads as of ``now``; once per tick.
 
     The merged history (captured finals, their enrichment and official revisions:
@@ -370,22 +415,13 @@ def _league_inputs(folder,history,now):
     from .enhancements import _contemporary_games
     from .role_context import _URL as BOX_SCORE_PAGE
     folder=Path(folder)
-    out=dict(history=hashlib.sha256(canonical(history)).hexdigest())
+    out=dict(history=history_digest() if history_digest else hashlib.sha256(canonical(history)).hexdigest())
     try:
         contemporary,sources=_contemporary_games(folder,now)
     except (ValueError,OSError,KeyError,TypeError) as exc:
         contemporary,sources=[],[f'unreadable: {type(exc).__name__}: {exc}']
     out['environment']=sources
-    shots=[]
-    for path in sorted((folder/'shots').glob('*.json')):
-        try:
-            raw=path.read_bytes()
-            if json.loads(raw).get('missing_reason'):
-                continue  # Pending (a retry rewrites it): neither shot profiles nor shot quality read it.
-            shots.append((path.name,hashlib.sha256(raw).hexdigest()))
-        except (ValueError,OSError,AttributeError):
-            shots.append((path.name,None))
-    out['shots']=shots
+    out['shots']=_shot_digests(folder)
     pages=[]
     for path in (folder/'raw').glob('*.provenance.json'):
         try:
@@ -682,7 +718,8 @@ def _tick(folder,history,report,history_key=None):
             checks[job['game_id']]=fetch_injury_check(dict(season=season,games=[by_id[job['game_id']]],as_of=_now(),forecast_stage=job['stage']),raw,capture_cache=capture_cache)
         except (ValueError,OSError) as exc:
             checks[job['game_id']]=exc
-    reviews=_job_keys(folder,jobs,checks,capture,roster,active_model,model_digest,schedule=schedule,history=history,errors=report['errors'])
+    reviews=_job_keys(folder,jobs,checks,capture,roster,active_model,model_digest,schedule=schedule,history=history,errors=report['errors'],
+                      history_digest=lambda:memo.history_digest(history))
     phase('evidence_checks')
     # A job that failed is retried after a pause instead of every minute.
     failed=state.setdefault('failed_jobs',{})
@@ -945,7 +982,7 @@ def _record_unchanged_check(folder,check,game_id,stage):
         record_check(folder,check,stage)
 
 
-def _job_keys(folder,jobs,checks,capture,roster,active_model,model_digest,*,schedule,history,parsed=None,errors=None):
+def _job_keys(folder,jobs,checks,capture,roster,active_model,model_digest,*,schedule,history,parsed=None,errors=None,history_digest=None):
     """Extend each job key with everything its game's forecast is built from; return the games' reviews.
 
     ``history`` is the tick's merged history; ``parsed`` caches report parses by
@@ -964,7 +1001,7 @@ def _job_keys(folder,jobs,checks,capture,roster,active_model,model_digest,*,sche
     league=team_games=None
     if jobs:
         try:
-            league=_league_inputs(folder,history,_now())
+            league=_league_inputs(folder,history,_now(),history_digest=history_digest)
             team_games={}
             for row in history:
                 if row.get('season')==schedule.get('season'):
@@ -1144,12 +1181,17 @@ def _missed_finals(state,schedule,report,folder=None):
     settled=settled_games(folder) if folder is not None else set()
     recovered=[]
     changed=False
+    # Job keys start with the game ID and a colon; indexed by it, each game checks its own
+    # keys only (every game against every key was most of this function's time).
+    keys_by_game={}
+    for k in state['jobs']:
+        keys_by_game.setdefault(k.split(':',1)[0],[]).append(k)
     for game in schedule['games']:
         start=game['start_time']
         if not (start and game['status']!='postponed' and parse_time(state['tracking_started_at'])<parse_time(start)<=now):
             continue
         key=f"{game['game_id']}:{start}:final"
-        if any(k==key or k.startswith(key+':') for k in state['jobs']):
+        if any(k==key or k.startswith(key+':') for k in keys_by_game.get(game['game_id'],())):
             if game['game_id'] in record:
                 del record[game['game_id']]
                 changed=True

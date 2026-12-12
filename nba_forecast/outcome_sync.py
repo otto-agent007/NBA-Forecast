@@ -92,8 +92,10 @@ def _discover_final(folder,game,roster,history):
 
 
 def _update_environment(folder,game,rows,report):
+    """Save the final's environment record when it is new: its path, ``None`` for a final
+    without source provenance (nothing to save), ``False`` after a warning."""
     if not rows or not rows[0].get('source_provenance'):
-        return
+        return None
     try:
         record=environment_record(game,rows)
         digest=hashlib.sha256(canonical(record)).hexdigest()
@@ -101,8 +103,60 @@ def _update_environment(folder,game,rows,report):
         if not path.exists():
             atomic_json(path,record)
             report['environment_updates'].append(game['game_id'])
+        return path
     except (ValueError,KeyError,TypeError) as exc:
         report['environment_warnings'].append(dict(game_id=game['game_id'],error=str(exc)))
+        return False
+
+
+# A cached final that passed its identity check and has its environment record needs
+# nothing more until the file, the game's identity or the package changes; the tick
+# rechecked every one of them (the season's finals) each run. A missing, unreadable
+# or foreign record only means the checks run, as before.
+FINAL_CHECKS='cache/final-checks.json'
+FINAL_CHECKS_VERSION=1
+
+
+def _final_stamp(path):
+    try:
+        info=path.stat()
+        return [info.st_size,info.st_mtime_ns]
+    except OSError:
+        return None
+
+
+def _final_identity(game):
+    return hashlib.sha256(canonical([game.get(k) for k in ('game_id','home_team_id','away_team_id','start_time')])).hexdigest()
+
+
+def _read_final_checks(folder):
+    from .replay_cache import code_digest
+    try:
+        saved=json.loads((folder/FINAL_CHECKS).read_text())
+        if (isinstance(saved,dict) and saved.get('version')==FINAL_CHECKS_VERSION and saved.get('code')==code_digest()
+                and isinstance(saved.get('games'),dict)):
+            return saved['games']
+    except (OSError,ValueError):
+        pass
+    return {}
+
+
+def _write_final_checks(folder,games,previous):
+    from .replay_cache import code_digest
+    if games==previous:
+        return
+    try:
+        atomic_json(folder/FINAL_CHECKS,dict(version=FINAL_CHECKS_VERSION,code=code_digest(),games=games))
+    except (OSError,ValueError):
+        pass  # Only later ticks lose the shortcut.
+
+
+def _checked(entry,stamp,identity,folder):
+    """Whether a recorded check still covers the final: same file stamp and game identity, and
+    its environment record (if it has one) still on disk."""
+    if not (isinstance(entry,list) and len(entry)==3 and stamp is not None and entry[0]==stamp and entry[1]==identity):
+        return False
+    return entry[2] is None or (isinstance(entry[2],str) and (folder/'environment-finals/records'/entry[2]).exists())
 
 
 def _current_season_game(game,season):
@@ -151,16 +205,26 @@ def sync_finished_games(directory,schedule,history,as_of,*,max_source_games=4):
     pending={}
     games={}
     eligible=[]
+    previous_checks=_read_final_checks(folder)
+    checks={}
     for game in schedule['games']:
         if not _current_season_game(game,schedule.get('season')):
             continue
         gid=game['game_id']
         target=finals/(gid+'.json')
         if target.exists():
+            stamp=_final_stamp(target)
+            identity=_final_identity(game)
+            if _checked(previous_checks.get(gid),stamp,identity,folder):
+                checks[gid]=previous_checks[gid]
+                continue
             try:
                 rows=json.loads(target.read_text())
                 _validate_cached_final_identity(game,rows)
-                _update_environment(folder,game,rows,report)
+                saved=_update_environment(folder,game,rows,report)
+                if saved is not False:
+                    # Kept only for a clean check, so an error or warning is reported every tick as before.
+                    checks[gid]=[stamp,identity,None if saved is None else saved.name]
             except (ValueError,OSError,KeyError,TypeError) as exc:
                 report['errors'].append(dict(game_id=gid,error=str(exc)))
             continue
@@ -207,4 +271,5 @@ def sync_finished_games(directory,schedule,history,as_of,*,max_source_games=4):
         report['pending_details'].append(dict(game_id=gid,**detail,attempt_count=record['attempt_count'],
                                              next_retry_at=record.get('next_retry_at')))
     atomic_json(queue_path,dict(source_version=DISCOVERY_SOURCE_VERSION,as_of=as_of,season=schedule.get('season'),games=pending))
+    _write_final_checks(folder,checks,previous_checks)
     return report
