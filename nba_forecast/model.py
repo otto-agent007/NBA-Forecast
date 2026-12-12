@@ -175,6 +175,10 @@ LINEUP_MIN_GAMES = 3
 # its out players.
 ACTIVE_LIST_MAX = 13
 ACTIVE_LIST_MIN_EXPECTED = 10
+# Raising toward ten stops here for a player the official report tagged (probable
+# plays like an untagged player, so the floor raises it): a tagged player is
+# projected conditionally and the ledger refuses one at certainty. The highest role prior.
+TAGGED_CEILING = PARTICIPATION_PRIORS[-1][1]
 # A team uses about the same number of possessions every night: in 2025-26
 # FGA + 0.44*FTA + TOV per 240 team minutes averaged 112.6 with a spread of
 # 2.5 between teams and 6.1 from game to game. Player rates learned in other
@@ -931,17 +935,18 @@ def _allocate_team(team_predictions, working, usage_prior):
             ACTIVE_LIST_MIN_EXPECTED if active_sum < ACTIVE_LIST_MIN_EXPECTED and len(projected_team) >= ACTIVE_LIST_MIN_EXPECTED else
             len(projected_team) if short and active_sum < len(projected_team) else None)
     if goal is not None and active_sum:
+        ceiling = {p["player_id"]: TAGGED_CEILING if "availability_questionable" in p["flags"] else 1.0 for p in projected_team}
         for _ in range(3):
             current_sum = sum(working[p["player_id"]][7] for p in projected_team)
             movable = [p for p in projected_team if (goal < current_sum) or
-                       (working[p["player_id"]][7] < 1 - 1e-9 and p["components"]["participation"]["status_factor"] >= 1)]
+                       (working[p["player_id"]][7] < ceiling[p["player_id"]] - 1e-9 and p["components"]["participation"]["status_factor"] >= 1)]
             movable_sum = sum(working[p["player_id"]][7] for p in movable)
             if abs(current_sum - goal) < 1e-9 or not movable_sum:
                 break
             ratio = 1 + (goal - current_sum) / movable_sum
             for p in movable:
                 items = list(working[p["player_id"]])
-                items[7] = min(1.0, items[7] * ratio)
+                items[7] = min(ceiling[p["player_id"]], items[7] * ratio) if ratio > 1 else items[7] * ratio
                 working[p["player_id"]] = tuple(items)
         for p in projected_team:
             p["participation_probability"] = working[p["player_id"]][7]
