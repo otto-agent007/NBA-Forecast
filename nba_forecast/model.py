@@ -186,6 +186,20 @@ LEAGUE_USAGE_PER_240 = 112.6
 USAGE_PRIOR_PSEUDO_GAMES = 10
 USAGE_BOUNDS = (.85, 1.10)
 REPLACEMENT_USAGE_PER_MINUTE = .38
+# League shooting level. A player's shooting prior is earlier seasons' makes and
+# attempts (up to 250 two-pointers, 200 threes, 100 free throws), and it still
+# carries about half of a starter's percentage in December. The league does not
+# shoot the same from one season to the next: the first 50 days against the whole
+# season before were -0.97, -0.30, +0.26 and -0.96 points of two-point percentage
+# in 2023-24 to 2026-27 (threes +0.30, -0.60, -0.00, -0.67; free throws +0.34,
+# -0.59, +0.87, -0.51; scripts/research/league_shooting_level.py). So the prior's makes
+# are scaled by the league's rate this season over the league rate of the prior
+# evidence, the season's rate shrunk to the prior's with these pseudo-attempts
+# (binomial variance over the between-season variance of those shifts, less their
+# sampling noise). Attempts and the player's own current-season shooting are
+# untouched. A season replayed alone has no prior evidence and is unchanged.
+LEAGUE_LEVEL_PSEUDO_ATTEMPTS = {"two_point": 6000.0, "three_point": 20000.0, "free_throw": 6000.0}
+LEAGUE_LEVEL_BOUNDS = (0.95, 1.05)
 # A reported-out player's absence is recorded for the margin's team rating
 # (margins.absence_adjustment): his minutes per game for the team this season,
 # and whether he played one of its last ten games (one who missed all ten is
@@ -227,14 +241,62 @@ def _attempts(row, kind):
     return row["ftm"], row["fta"]
 
 
-def _shooting(previous, current, historical=None):
+def _historical_attempts(totals, kind):
+    if kind == "two_point":
+        return totals["FGM"] - totals["FG3M"], totals["FGA"] - totals["FG3A"]
+    if kind == "three_point":
+        return totals["FG3M"], totals["FG3A"]
+    return totals["FTM"], totals["FTA"]
+
+
+def _league_shooting_level(eligible, season, snapshot):
+    """Per shot kind, what scales a prior's makes to this season's league level (``LEAGUE_LEVEL_PSEUDO_ATTEMPTS``).
+
+    ``previous`` is for priors made of last season's game rows, ``historical`` for
+    priors made of the saved season totals; each is the league's rate this season,
+    shrunk to that prior evidence's own league rate, over that rate.
+    """
+    sums = {kind: {"current": [0, 0], "previous": [0, 0], "historical": [0.0, 0.0]} for kind in EFFICIENCY_DEFAULTS}
+    for row in eligible:
+        if row["status"] != "played":
+            continue
+        which = "current" if row["season"] == season else "previous"
+        for kind in EFFICIENCY_DEFAULTS:
+            made, attempts = _attempts(row, kind)
+            sums[kind][which][0] += made
+            sums[kind][which][1] += attempts
+    for item in snapshot.get("historical_priors", {}).get("players", []):
+        historical = season_prior(snapshot, item["player_id"])
+        if historical:
+            for kind in EFFICIENCY_DEFAULTS:
+                made, attempts = _historical_attempts(historical["totals"], kind)
+                sums[kind]["historical"][0] += made
+                sums[kind]["historical"][1] += attempts
+    level = {}
+    for kind, pseudo in LEAGUE_LEVEL_PSEUDO_ATTEMPTS.items():
+        made, attempts = sums[kind]["current"]
+        level[kind] = {"current_made": made, "current_attempts": attempts, "pseudo_attempts": pseudo}
+        for source in ("previous", "historical"):
+            prior_made, prior_attempts = sums[kind][source]
+            if not prior_made or not prior_attempts:
+                continue
+            reference = prior_made / prior_attempts
+            league = (made + pseudo * reference) / (attempts + pseudo)
+            level[kind][source] = {"reference_rate": reference, "league_rate": league,
+                                   "factor": min(LEAGUE_LEVEL_BOUNDS[1], max(LEAGUE_LEVEL_BOUNDS[0], league / reference))}
+    return level
+
+
+def _shooting(previous, current, historical=None, level=None):
     result = {}
     for kind, (default, strength, cap) in EFFICIENCY_DEFAULTS.items():
         prior_made = sum(_attempts(r, kind)[0] for r in previous)
         prior_attempts = sum(_attempts(r, kind)[1] for r in previous)
         if historical:
-            t=historical['totals']
-            prior_made,prior_attempts=(t['FGM']-t['FG3M'],t['FGA']-t['FG3A']) if kind=='two_point' else (t['FG3M'],t['FG3A']) if kind=='three_point' else (t['FTM'],t['FTA'])
+            prior_made, prior_attempts = _historical_attempts(historical['totals'], kind)
+        league = ((level or {}).get(kind) or {}).get("historical" if historical else "previous")
+        if league:
+            prior_made *= league["factor"]
         prior_scale = min(1.0, cap / prior_attempts) if prior_attempts else 1.0
         weighted = [(r, 0.985 ** age) for age, r in enumerate(reversed(current))]
         current_made = sum(_attempts(r, kind)[0] * w for r, w in weighted)
@@ -250,6 +312,10 @@ def _shooting(previous, current, historical=None):
             "default_percentage": default, "default_pseudo_attempts": strength,
             "prior_attempt_cap": cap, "current_decay_per_game": 0.985,
         }
+        if league:
+            result[kind]["league_level"] = dict(league, source="historical" if historical else "previous",
+                current_attempts=level[kind]["current_attempts"], pseudo_attempts=level[kind]["pseudo_attempts"],
+                policy="prior makes scaled to this season's league rate, shrunk to the prior evidence's league rate")
     return result
 
 
@@ -684,9 +750,10 @@ def _baseline_forecast(snapshot, history):
                    if _time(a["observed_at"]) <= as_of}
     predictions, working = [], {}
     lineup_context = _lineup_context(snapshot["roster"]["players"], accepted, season) if LINEUP_BLEND else None
+    shooting_level = _league_shooting_level(eligible, season, snapshot)
     for player in sorted(snapshot["roster"]["players"], key=lambda p: (p["team_id"], p["player_id"])):
         p, entry = _project_player(player, snapshot, as_of, season, previous_season, accepted, excluded, games,
-                                   team_games, complete, home_court, adjustments, lineup_context)
+                                   team_games, complete, home_court, adjustments, lineup_context, shooting_level)
         predictions.append(p)
         if entry is not None:
             working[p["player_id"]] = entry
@@ -708,7 +775,7 @@ def _baseline_forecast(snapshot, history):
 
 
 def _project_player(player, snapshot, as_of, season, previous_season, accepted, excluded, games, team_games, complete,
-                    home_court, adjustments, lineup_context=None):
+                    home_court, adjustments, lineup_context=None, shooting_level=None):
     """One roster player's prediction row, and the working inputs the team allocation needs when he is projected.
 
     Returns ``(prediction, None)`` for a player who gets no numbers (no game, late
@@ -852,7 +919,7 @@ def _project_player(player, snapshot, as_of, season, previous_season, accepted, 
     p["components"]["participation"] = participation
     if participation["probability"] < .5:
         p["flags"].append("participation_uncertain")
-    shooting = _shooting(previous, current,historical)
+    shooting = _shooting(previous, current, historical, shooting_level)
     if uses_refinements(snapshot):
         from .shot_quality import adjust_shooting
         before={kind:detail['percentage'] for kind,detail in shooting.items()}
