@@ -344,7 +344,8 @@ def game_context(schedule,game_id):
     day=start.astimezone(EASTERN).date()
     out={}
     for team in (target['home_team_id'],target['away_team_id']):
-        previous=[g for g in schedule['games'] if g['start_time'] and g['status'] not in ('postponed','tbd')
+        # A postponed or cancelled game was not played: it is no one's game the night before.
+        previous=[g for g in schedule['games'] if g['start_time'] and g['status'] not in ('postponed','cancelled','tbd')
                   and team in (g['home_team_id'],g['away_team_id']) and parse_time(g['start_time'])<start]
         previous.sort(key=lambda g:parse_time(g['start_time']))
         last=previous[-1] if previous else None

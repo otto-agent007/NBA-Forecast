@@ -55,6 +55,37 @@ def season(days=24):
     return history, records
 
 
+def one_sided_back_to_backs(history, records):
+    """The season with its last two days rearranged so each last-day game has one rested team.
+
+    A and B lose their game on the day before the last, and the last day pairs each with a
+    team that did play it: G230 is B (rested) at home to C (second night), G231 is D
+    (second night) at home to A (rested). Every other game has both teams on a second night.
+    """
+    teams = {'G230': ('B', 'C'), 'G231': ('D', 'A')}
+    game_of = {team: gid for gid, pair in teams.items() for team in pair}
+    opponent = {team: pair[1 - pair.index(team)] for pair in teams.values() for team in pair}
+    stats = {t: s for r in records if r['game_id'] in teams for t, s in r['team_stats'].items()}
+    moved_history = []
+    for r in history:
+        if r['game_id'] == 'G220':
+            continue
+        if r['game_id'] in teams:
+            gid = game_of[r['team_id']]
+            r = dict(r, game_id=gid, opponent_id=opponent[r['team_id']], source_url=f'https://example.test/{gid}')
+        moved_history.append(r)
+    moved_records = []
+    for r in records:
+        if r['game_id'] == 'G220':
+            continue
+        if r['game_id'] in teams:
+            home, away = teams[r['game_id']]
+            r = dict(r, home_team_id=home, away_team_id=away, team_minutes={home: 240., away: 240.},
+                     team_stats={home: stats[home], away: stats[away]})
+        moved_records.append(r)
+    return moved_history, moved_records
+
+
 class BacktestTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -279,6 +310,28 @@ class BacktestTests(unittest.TestCase):
         expected = -margins.RATING_WEIGHT * margins.ABSENCE_RATING_PER_MINUTE * sum(before) / len(before)
         self.assertAlmostEqual(locations[0] - locations[1], expected)
 
+    def test_the_replay_takes_the_back_to_back_term_off_the_tired_side_on_both_paths(self):
+        from nba_forecast import margins
+        history, records = one_sided_back_to_backs(self.history, self.records)
+        production_history, production_records, artifact = self._production_inputs(history, records)
+        step = margins.RATING_WEIGHT * margins.BACK_TO_BACK_RATING
+        self.assertGreater(step, 0)
+        # The last four games: two with both teams on a second night, then one rested team in each.
+        expected = {'G211': 0., 'G221': 0., 'G230': step, 'G231': -step}
+        for path, season, extra in (('baseline', dict(history=history, records=records), {}),
+                                    ('production', dict(history=production_history, records=production_records),
+                                     dict(artifact=artifact))):
+            located = []
+            for size in (margins.BACK_TO_BACK_RATING, 0.):
+                with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(margins, 'BACK_TO_BACK_RATING', size):
+                    board = backtest.run_seasons([season], Path(d) / 'o', warmup_fraction=.5, as_of=AS_OF, limit=4, **extra)
+                    rows = backtest.read_json(Path(d) / 'o' / 'rows.json.gz')['games']
+                self.assertEqual(board['model_path'], path)
+                located.append({r['game_id']: r['projected_margin'] for r in backtest._records(rows, backtest.GAME_FIELDS)})
+            self.assertEqual(set(located[0]), set(expected), path)
+            for gid, change in expected.items():
+                self.assertAlmostEqual(located[0][gid] - located[1][gid], change, msg=f'{path} {gid}')
+
     def test_seasons_replay_separately_and_pool_into_one_verdict(self):
         def earlier(value):
             return value.replace('2026-', '2025-', 1)
@@ -341,11 +394,13 @@ class BacktestTests(unittest.TestCase):
                 expected, _ = margins.blended_location(teams[gid, home] - teams[gid, away], edge, ratings, home, away)
                 self.assertAlmostEqual(location, expected)
 
-    def _production_inputs(self):
-        """The season as the production path needs it, and a model artifact."""
+    def _production_inputs(self, history=None, records=None):
+        """The season (the class's own unless one is given) as the production path needs it, and a model artifact."""
         counts = ('minutes', 'fgm', 'fga', 'fg3m', 'fg3a', 'ftm', 'fta', 'tov', 'pts', 'reb', 'ast', 'stl', 'blk')
+        records = self.records if records is None else records
         # The production path validates history strictly: a did-not-play row has zero counts.
-        history = [r if r['status'] == 'played' else dict(r, **dict.fromkeys(counts, 0)) for r in self.history]
+        history = [r if r['status'] == 'played' else dict(r, **dict.fromkeys(counts, 0))
+                   for r in (self.history if history is None else history)]
         box = {}
         for r in history:
             t = box.setdefault((r['game_id'], r['team_id']), dict(fga=0, fta=0, oreb=0, tov=0))
@@ -353,7 +408,7 @@ class BacktestTests(unittest.TestCase):
                 t[key] += r[key]
             t['oreb'] += r['reb'] // 4
         records = [dict(r, team_stats={t: dict(s, **box[(r['game_id'], t)]) for t, s in r['team_stats'].items()})
-                   for r in self.records]
+                   for r in records]
         artifact = dict(model_version='regular-season-baseline-0.5.0', model_key='k' * 64, known_at='2026-01-01T00:00:00Z',
                         parameters=dict(pace_strength=.25, defense_strength=1., context_strength=.5, rotation_enabled=True,
                                         context_features_enabled=True), context_model=None, excluded_history_game_ids=[])
