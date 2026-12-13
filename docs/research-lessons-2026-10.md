@@ -274,6 +274,37 @@ too small for the gate to see.
   TS%, is what chance gives on those attempts (0.067). Season efficiency, which
   the model already uses, is the best guess for a player's late-game shooting.
   And only 23–25% of games each season finished within five points.
+- **League shooting level.** Measured 2026-12-11
+  (`scripts/research/league_shooting_level.py`; ± one standard error by game
+  date). A player's shooting prior carries the league level of the seasons it
+  comes from, and the league moves: the first 50 days against the whole season
+  before were −0.97, −0.30, +0.26 and −0.96 points of two-point percentage in
+  2023-24 to 2026-27 (threes +0.30, −0.60, −0.00, −0.67; free throws +0.34,
+  −0.59, +0.87, −0.51). In 2026-27 the shooting estimate with the live prior
+  runs +0.090 ± 0.040 points per player-game high on the attempts taken,
+  +1.98 ± 0.88 points of a game total. Scaling the prior's makes to
+  the league's rate this season (over last season's, shrunk; or matched player
+  by player) takes that bias to +0.035 and improves the error in none of the
+  four seasons: MAE change +0.00008 ± 0.00015 pooled over 2023-24 to 2025-26,
+  −0.0007 ± 0.0009 in 2026-27. In those three seasons the unscaled estimate
+  runs low (−0.041 ± 0.013) and the factor moved it lower in two of them.
+  The seeded replay of those three seasons with the factor in the model
+  (branch `exp/league-shooting-level`, `docs/backtest.md`, "Early-season
+  replay") agrees: `within_noise` pooled (points MAE −0.0006, team points
+  +0.011, margin −0.0001; team-points bias −0.84 → −0.99) and `worse` in
+  2024-25 (team-points bias −0.90 → −1.30). The gate replays a season alone,
+  so it cannot see the factor at all.
+  A level cancels in a margin and is too small for a player's points error; it
+  is a team-points and totals bias that fades as the season's own attempts
+  replace the prior. The same script shows the estimate within 0.07 points per
+  player-game for every role before the game in 2023-24 to 2025-26 (players
+  with no games behind them, 363 player-games, run +0.31 ± 0.12 high), and,
+  in the gate (no previous season), two-pointers 0.72 ± 0.10 points of
+  percentage low: the 0.52 default, and a league two-point percentage that
+  rose 0.83 points on average from a season's first 50 days to day 101 on
+  (2022-23 to 2025-26). When splitting shooting, split by role before the
+  game: actual minutes and actual attempts select on the outcome (a player
+  who is making shots plays and shoots more).
 
 Situational effects in general are real but small: a 2-point correction on
 35% of games is worth about 0.04 points of margin MAE, z ≈ 0.9 on one season.
