@@ -85,20 +85,20 @@ test("stale successful ticks are not live", () => {
     "warn",
   );
   const done = (at) => ({ status: "complete", finished_at: at });
-  // Tick every 15 minutes: a heartbeat 16 minutes old is on time, 25 minutes late.
-  assert.equal(health(done("2026-12-12T21:00:05Z"), Date.parse("2026-12-12T21:16:00Z")).kind, "good");
-  assert.equal(health(done("2026-12-12T21:00:05Z"), Date.parse("2026-12-12T21:25:00Z")).label, "Runner heartbeat stale");
-  // 01:45 PST is 09:45Z; at 06:00 PST (14:00Z) the overnight pause is expected.
-  assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T14:00:00Z")).label,
+  // Tick every 5 minutes: a heartbeat 9 minutes old is on time, 12 minutes late.
+  assert.equal(health(done("2026-12-12T21:00:05Z"), Date.parse("2026-12-12T21:09:00Z")).kind, "good");
+  assert.equal(health(done("2026-12-12T21:00:05Z"), Date.parse("2026-12-12T21:12:00Z")).label, "Runner heartbeat stale");
+  // 01:55 PST is 09:55Z; at 06:00 PST (14:00Z) the overnight pause is expected.
+  assert.equal(health(done("2026-12-13T09:55:05Z"), Date.parse("2026-12-13T14:00:00Z")).label,
     "Runner paused overnight (02:00–08:00 Pacific)");
   // One that stopped at 23:00 PST (07:00Z) is stale at 03:00 PST (11:00Z), not paused.
   assert.equal(health(done("2026-12-13T07:00:00Z"), Date.parse("2026-12-13T11:00:00Z")).kind, "warn");
-  // The 01:45 tick seen at 02:10 PST (10:10Z): paused, not stale.
-  assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T10:10:00Z")).kind, "good");
+  // The 01:55 tick seen at 02:10 PST (10:10Z): paused, not stale.
+  assert.equal(health(done("2026-12-13T09:55:05Z"), Date.parse("2026-12-13T10:10:00Z")).kind, "good");
   // A runner that stopped in the afternoon is still stale at 06:00.
   assert.equal(health(done("2026-12-12T23:00:00Z"), Date.parse("2026-12-13T14:00:00Z")).kind, "warn");
-  // Past 08:20 PST (16:20Z) without the 08:00 tick: stale.
-  assert.equal(health(done("2026-12-13T09:45:05Z"), Date.parse("2026-12-13T16:25:00Z")).kind, "warn");
+  // Past 08:10 PST (16:10Z) without the 08:00 tick: stale.
+  assert.equal(health(done("2026-12-13T09:55:05Z"), Date.parse("2026-12-13T16:15:00Z")).kind, "warn");
 });
 test("Pacific dates and upcoming slate selection", () => {
   assert.equal(dateKey("2026-10-22T02:00:00Z"), "2026-10-21");

@@ -164,12 +164,12 @@ export function groupPlayers(players, allPlayers = players) {
     };
   });
 }
-// The tick runs every 15 minutes from 08:00 to 01:45 Pacific (nba_forecast/units.py,
+// The tick runs every 5 minutes from 08:00 to 01:55 Pacific (nba_forecast/units.py,
 // TICK_SCHEDULE): a heartbeat is late after one interval plus a slow run, except over
-// the overnight pause, when the last tick must be the 01:45 one (an hour's slack covers
+// the overnight pause, when the last tick must be the 01:55 one (an hour's slack covers
 // the night the clocks change).
-const TICK_GAP_MS = 20 * 60000;
-const LAST_TICK_MINUTE = 1 * 60 + 45;
+const TICK_GAP_MS = 10 * 60000;
+const LAST_TICK_MINUTE = 1 * 60 + 55;
 const DST_SLACK_MS = 60 * 60000;
 function pacificMinutes(ms) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -186,7 +186,7 @@ export function health(runner, now = Date.now()) {
   if (gap > TICK_GAP_MS) {
     const minutes = pacificMinutes(now);
     const sinceLastTick = (minutes - LAST_TICK_MINUTE) * 60000;
-    if (minutes >= 2 * 60 && minutes < 8 * 60 + 20 && gap <= sinceLastTick + TICK_GAP_MS + DST_SLACK_MS)
+    if (minutes >= 2 * 60 && minutes < 8 * 60 + 10 && gap <= sinceLastTick + TICK_GAP_MS + DST_SLACK_MS)
       return { label: "Runner paused overnight (02:00–08:00 Pacific)", kind: "good" };
     return { label: "Runner heartbeat stale", kind: "warn" };
   }

@@ -204,10 +204,10 @@ The tick reads the saved NBA season calendar (checked once a day, above),
 finds per-game jobs in the next 24 hours, and saves one preliminary or final
 run for each due game. The final
 window opens at T−30; the report published at or immediately before that anchor
-is preserved. The timer runs the tick every fifteen minutes from 08:00 to 01:45
+is preserved. The timer runs the tick every five minutes from 08:00 to 01:55
 Pacific (`nba_forecast/units.py`, `TICK_SCHEDULE`), so the final run is made at
-the first quarter hour at or after T−30 and, when that attempt fails, retried once
-more before tipoff (a minute-by-minute tick retried every five minutes);
+the first five-minute mark at or after T−30 and, when that attempt fails, retried
+every five minutes until tipoff;
 network/publication delays mean this is not a guarantee of execution at exactly
 T−30:00. Missing final checkpoints
 remain errors, never backdated successes: a tipped game without its final run

@@ -8,8 +8,8 @@ closing line is the benchmark, and the model trails it.
 
 ## How it runs
 
-A user systemd timer runs `python -m nba_forecast tick` every fifteen minutes
-from 08:00 to 01:45 Pacific (`nba_forecast/units.py`, `TICK_SCHEDULE`) from a
+A user systemd timer runs `python -m nba_forecast tick` every five minutes
+from 08:00 to 01:55 Pacific (`nba_forecast/units.py`, `TICK_SCHEDULE`) from a
 pinned copy of the package (`docs/season-operations.md`). Each tick:
 
 - captures the official injury report at 9 AM Pacific and again at each game's
