@@ -83,7 +83,7 @@ def _well_formed(record):
             and _text(record.get('validated'))
             # Skipped archives are reported as ``dict(task=..., **item)``.
             and isinstance(enrich, dict) and _text(enrich.get('key')) and _dicts(enrich.get('skipped', []), ('task',))
-            and isinstance(merge, dict) and _text(merge.get('key')) and _text(merge.get('sha256'))
+            and isinstance(merge, dict) and _text(merge.get('key')) and _text(merge.get('sha256')) and _text(merge.get('content'))
             and _text(merge.get('horizon')) and _dicts(merge.get('errors', [])))
 
 
@@ -128,6 +128,7 @@ class HistoryMemo:
         self.saved = canonical(self.record)
         self.current = None
         self.merged_horizon = None
+        self.last = None
 
     def _warn(self, message):
         if message not in self.problems:
@@ -158,6 +159,25 @@ class HistoryMemo:
             self._warn(f'History memo record malformed; prepared again: {exc}')
             return {}
         return record
+
+    def history_digest(self, history):
+        """``sha256(canonical(history))`` of the merged history ``merged()`` returned, kept with its merge key.
+
+        The evidence keys hash the whole merged history every tick (``operations._league_inputs``);
+        it changes only with its merge key, so it is computed once per key. Any other list is
+        hashed directly.
+        """
+        if self.last is None or history is not self.last[1]:
+            return hashlib.sha256(canonical(history)).hexdigest()
+        key = self.last[0]
+        merge = self.record.get('merge') or {}
+        if merge.get('key') == key and isinstance(merge.get('content'), str):
+            return merge['content']
+        value = hashlib.sha256(canonical(history)).hexdigest()
+        if merge.get('key') == key:
+            merge['content'] = value
+            self._save()
+        return value
 
     def horizon(self):
         """The latest game or observation time in the last merged history (``merged()`` first)."""
@@ -303,5 +323,6 @@ class HistoryMemo:
         self._save()
         self.merged_horizon = horizon
         result = (value, list(skipped), list(errors), merge_key, failure)
+        self.last = (merge_key, value)
         self.current = (digest(['enrich', finals, boxes]), result) if failure is None else None
         return result

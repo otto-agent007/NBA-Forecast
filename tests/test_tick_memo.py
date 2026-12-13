@@ -80,6 +80,39 @@ def _tick_folder(d):
     return folder, schedule
 
 
+class HistoryDigestTests(unittest.TestCase):
+    """The evidence keys' digest of the merged history, once per merge key instead of every tick."""
+
+    def test_digest_matches_the_direct_hash_and_is_kept_for_a_later_tick(self):
+        import hashlib
+        from nba_forecast.schedule import canonical
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        _final(folder, 1, pid='1', pts=40)
+        memo = tick_memo.HistoryMemo(folder, _history())
+        history = memo.merged()[0]
+        direct = hashlib.sha256(canonical(history)).hexdigest()
+        self.assertEqual(memo.history_digest(history), direct)
+        later = tick_memo.HistoryMemo(folder, _history())
+        merged = later.merged()[0]
+        with patch.object(tick_memo, 'canonical', side_effect=AssertionError('recomputed')):
+            self.assertEqual(later.history_digest(merged), direct)
+        self.assertEqual(later.history_digest([]), hashlib.sha256(canonical([])).hexdigest(), 'another list is hashed directly')
+
+    def test_a_changed_final_gets_a_new_digest(self):
+        import hashlib
+        from nba_forecast.schedule import canonical
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        _final(folder, 2, minutes=31)
+        memo = tick_memo.HistoryMemo(folder, _history())
+        first = memo.history_digest(memo.merged()[0])
+        _final(folder, 2, minutes=32)
+        os.utime(folder/'finals'/'g2.json', ns=(1, 1))  # A rewrite within the clock's resolution keeps its stamp.
+        later = tick_memo.HistoryMemo(folder, _history())
+        merged = later.merged()[0]
+        self.assertNotEqual(later.history_digest(merged), first)
+        self.assertEqual(later.history_digest(merged), hashlib.sha256(canonical(merged)).hexdigest())
+
+
 class HistoryMemoTests(unittest.TestCase):
     def setUp(self):
         replay_cache.clear()

@@ -372,25 +372,29 @@ def sync_player_data(directory,history,*,roster=None,max_shot_games=16,schedule=
                      'minutes_average':s['averages']['minutes'],'as_of':page['as_of']}
                      for pid,page in pages['players'].items()
                      for s in [page['current_season'] if page['current_season']['gp'] else page['prior_season']]}
+    # Each game's shot and box-score state, once: the summary reads them about eight times
+    # per game, and on an idle tick recomputing them was most of the player sync's time.
+    states={gid:_shot_state(cached.get(gid),rows) for gid,rows in targets.items()}
+    needs={gid:_needs_official_final(rows,now) for gid,rows in targets.items()}
     summary=dict(as_of=now,season=season,players=players,history_rows=len(history),
                  rotation_roles=rotation_roles,player_summaries=player_summaries,
-                 current_season_final_games=len(targets),shot_games_verified=sum(_shot_state(cached.get(gid),rows)[1] for gid,rows in targets.items()),
-                 shot_games_reconciled=sum(_shot_state(cached.get(gid),rows)[0] for gid,rows in targets.items()),
+                 current_season_final_games=len(targets),shot_games_verified=sum(states[gid][1] for gid in targets),
+                 shot_games_reconciled=sum(states[gid][0] for gid in targets),
                  shot_players_expected=sum(r['status']=='played' for rows in targets.values() for r in rows),
-                 shot_players_verified=sum(sum(r['status']=='played' for r in rows) for gid,rows in targets.items() if _shot_state(cached.get(gid),rows)[0]),
+                 shot_players_verified=sum(sum(r['status']=='played' for r in rows) for gid,rows in targets.items() if states[gid][0]),
                  shot_attempts_expected=sum(r['fga'] for rows in targets.values() for r in rows),
-                 shot_attempts_verified=sum(cached[gid]['coverage']['attempts'] for gid,rows in targets.items() if _shot_state(cached.get(gid),rows)[0]),
-                 shot_locations_verified=sum(cached[gid]['coverage']['located_attempts'] for gid,rows in targets.items() if _shot_state(cached.get(gid),rows)[0]),
+                 shot_attempts_verified=sum(cached[gid]['coverage']['attempts'] for gid in targets if states[gid][0]),
+                 shot_locations_verified=sum(cached[gid]['coverage']['located_attempts'] for gid in targets if states[gid][0]),
                  shot_games_attempted=fetched,final_revisions=revisions,errors=errors,
                  policy='Every completed regular-season game is queued; every played player is reconciled, including zero attempts. Missing locations remain explicit and are retried.')
     summary['shot_games_pending']=len(targets)-summary['shot_games_verified']
-    summary['full_box_games_pending']=sum(_needs_official_final(rows,now) for rows in targets.values())
+    summary['full_box_games_pending']=sum(needs.values())
     summary['full_box_games_complete']=len(targets)-summary['full_box_games_pending']
     summary['skipped_sources']=skipped_sources
     summary['shot_queue']=[dict(game_id=gid,game_time=rows[0]['game_time'],
-        status='complete' if _shot_state(cached.get(gid),rows)[1] and not _needs_official_final(rows,now) else 'pending',
-        reason=(cached.get(gid) or {}).get('missing_reason') or ('Some attempt coordinates are unavailable' if not _shot_state(cached.get(gid),rows)[1] else
-                'Full box score has unavailable statistics, imprecise minutes or no inactive list yet' if _needs_official_final(rows,now) else None),
+        status='complete' if states[gid][1] and not needs[gid] else 'pending',
+        reason=(cached.get(gid) or {}).get('missing_reason') or ('Some attempt coordinates are unavailable' if not states[gid][1] else
+                'Full box score has unavailable statistics, imprecise minutes or no inactive list yet' if needs[gid] else None),
         next_retry_at=(cached.get(gid) or {}).get('next_retry_at'))
         for gid,rows in sorted(targets.items(),key=lambda item:(item[1][0]['game_time'],item[0]),reverse=True)]
     if isinstance(previous,dict) and canonical({k:v for k,v in previous.items() if k!='as_of'})==canonical({k:v for k,v in summary.items() if k!='as_of'}):
