@@ -30,7 +30,8 @@ PARAMETERS = dict(minimum_games=MINIMUM_GAMES, maximum_games=MAXIMUM_GAMES,
                   support=SUPPORT, tail_floor_per_side=TAIL_FLOOR,
                   minimum_scale=1., required_interior_standard_deviations=3.,
                   rating_weight=.65, rating_prior_games=10, rating_prior_shrink=.6,
-                  absence_rating_per_minute=.08, absence_minimum_minutes=15.)
+                  absence_rating_per_minute=.08, absence_minimum_minutes=15.,
+                  back_to_back_rating=2.)
 
 
 def parameter_digest(parameters):
@@ -92,6 +93,18 @@ RATING_PRIOR_SHRINK = PARAMETERS['rating_prior_shrink']
 # a minute (one SE), so 0.08 (scripts/research/absence_harness.py, size table).
 ABSENCE_RATING_PER_MINUTE = PARAMETERS['absence_rating_per_minute']
 ABSENCE_MINIMUM_MINUTES = PARAMETERS['absence_minimum_minutes']
+# The team rating is a season average, so it says nothing about the second night of a
+# back-to-back. The production path's fitted rest context scales the player sum by
+# about 0.7%, which reaches the location at the player-sum weight only. On the three
+# replayed seasons the blended margin still missed by 1.54 points (se 0.56, one SE by
+# date) per unit of home minus away back-to-back on the production path (1.73 on the
+# baseline path), about equally on each side (home -1.60, away +1.49); the close
+# prices it (docs/beating-the-close-2026-11-06.md, "The close as teacher"), and live
+# 2026-27 the close stood 0.77 / 0.60 points from the model on the same side. The
+# slope implies 2.37 +- 0.85 rating points per team; rounded down to 2.0 before the
+# replays (scripts/research/rest_harness.py). Calendar back-to-backs only
+# (`schedule.game_context`), no three-in-four or travel terms (both set aside).
+BACK_TO_BACK_RATING = PARAMETERS['back_to_back_rating']
 
 
 def _season(time):
@@ -147,14 +160,25 @@ def absence_adjustment(predictions, game):
     return -ABSENCE_RATING_PER_MINUTE * (minutes['home'] - minutes['away']), minutes
 
 
-def blended_location(player_sum, home_edge, ratings, home, away, absence=0.):
+def rest_adjustment(schedule_context, game):
+    """Home-minus-away team-rating change for the second night of a back-to-back, with each side's flag.
+
+    ``schedule_context`` is ``schedule.game_context`` for the game; a team without one counts as rested.
+    """
+    flags = {side: bool(((schedule_context or {}).get(game[side + '_team_id']) or {}).get('back_to_back'))
+             for side in ('home', 'away')}
+    return -BACK_TO_BACK_RATING * (flags['home'] - flags['away']), flags
+
+
+def blended_location(player_sum, home_edge, ratings, home, away, absence=0., rest=0.):
     """The margin location and its team-rating part, or the player sum alone without both ratings.
 
-    ``absence`` is the home-minus-away rating change for reported-out regulars.
+    ``absence`` is the home-minus-away rating change for reported-out regulars,
+    ``rest`` the one for back-to-backs (``rest_adjustment``).
     """
     if home not in ratings or away not in ratings or not _finite(home_edge):
         return player_sum, None
-    rating = home_edge + ratings[home]['rating'] - ratings[away]['rating'] + absence
+    rating = home_edge + ratings[home]['rating'] - ratings[away]['rating'] + absence + rest
     return (1 - RATING_WEIGHT) * player_sum + RATING_WEIGHT * rating, rating
 
 
@@ -416,12 +440,15 @@ def build_margin_forecasts(snapshot, result):
             means = {t['team_id']: t['points_mean'] for t in unscaled['teams']}
             player_sum = means[game['home_team_id']] - means[game['away_team_id']]
             absence, absent = absence_adjustment(result['predictions'], game)
+            rest, back_to_back = rest_adjustment(snapshot.get('schedule_context'), game)
             raw_location, rating_margin = blended_location(player_sum, inputs['historical_mean_margin'],
-                inputs.get('team_ratings') or {}, game['home_team_id'], game['away_team_id'], absence)
+                inputs.get('team_ratings') or {}, game['home_team_id'], game['away_team_id'], absence, rest)
             value.update(player_sum_margin=player_sum, team_rating_margin=rating_margin,
                          rating_weight=RATING_WEIGHT if rating_margin is not None else 0.,
                          absence_rating_adjustment=absence if rating_margin is not None else 0.,
-                         absent_regular_minutes=absent)
+                         absent_regular_minutes=absent,
+                         rest_rating_adjustment=rest if rating_margin is not None else 0.,
+                         back_to_back=back_to_back)
             raw_sd = inputs['standard_deviation']
             if not _finite(raw_location) or abs(raw_location)+PARAMETERS['required_interior_standard_deviations']*raw_sd>=SUPPORT:
                 value['reason']='margin_location_or_scale_outside_support'
@@ -451,7 +478,7 @@ def build_margin_forecasts(snapshot, result):
                 pmf=pmf, pmf_sha256=_sha(pmf), sample_count=inputs['sample_count'],
                 distribution_mean_margin=distribution_mean, distribution_standard_deviation=distribution_sd,
                 mean_basis=((f'{1 - RATING_WEIGHT:.2f} of the unrounded regulation player-sum difference plus {RATING_WEIGHT:.2f} of the '
-                    'home edge plus the team-rating difference less reported-out regulars' if rating_margin is not None else
+                    'home edge plus the team-rating difference less reported-out regulars and back-to-backs' if rating_margin is not None else
                     'Unrounded regulation player-sum difference (a team rating was unavailable)')
                     + (', plus validated prospective location correction' if calibration else '')),
                 scale_basis=('Historical paired-final prior times validated prospective residual scale correction'

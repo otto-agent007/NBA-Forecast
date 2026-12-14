@@ -26,11 +26,11 @@ from zoneinfo import ZoneInfo
 
 from .calibration import minute_bucket, two_tailed_quantiles
 from .intervals import HEURISTIC_Z80, INTERVAL_FAMILY
-from .margins import MAXIMUM_GAMES as MARGIN_WINDOW, absence_adjustment, blended_location, team_ratings
+from .margins import MAXIMUM_GAMES as MARGIN_WINDOW, absence_adjustment, blended_location, rest_adjustment, team_ratings
 from .model import MODEL_VERSION, _baseline_forecast
 from .runner_release import package_digest
 from .scoreline import reconcile
-from .schedule import atomic_json, canonical
+from .schedule import atomic_json, canonical, game_context
 from .totals import game_totals
 from .validation import parse_time
 
@@ -227,7 +227,6 @@ def _production_forecast(snapshot, history, artifact, team_games, calendar):
     """
     from .candidate import forecast_candidate
     from .game_environment import build_environment
-    from .schedule import game_context
     game = snapshot['games'][0]
     environment = build_environment(team_games, game, game['start_time'], context=dict(evidence_kind='historical_reconstruction'),
                                     parameters=artifact['parameters'].get('environment_parameters'))
@@ -276,7 +275,7 @@ def replay(history, records, as_of, *, warmup_fraction=.3, limit=None, progress=
     finals = [(d, _final_sample(g)) for d, batch in previous_days for g in batch]
     # (day, team-game record) for the production path's pace and defense environment.
     record_days = [(d, g) for d, batch in previous_days for g in batch]
-    calendar = _calendar(records) if artifact else None
+    calendar = _calendar(records)
     rating_cache = {}
     residual_days = []  # (day, signed standardized residuals, game IDs) of earlier played forecasts.
     interval_cache = {}
@@ -338,7 +337,8 @@ def replay(history, records, as_of, *, warmup_fraction=.3, limit=None, progress=
                     edge, ratings = rating_cache[day]
                     location, _ = blended_location(
                         published[g['home_team_id']] - published[g['away_team_id']],
-                        edge, ratings, g['home_team_id'], g['away_team_id'], absence_adjustment(result['predictions'], g)[0])
+                        edge, ratings, g['home_team_id'], g['away_team_id'], absence_adjustment(result['predictions'], g)[0],
+                        rest_adjustment(game_context(calendar, g['game_id']), g)[0])
                     if reconcile(result['predictions'], g, location):
                         result['game_totals'] = [game_totals(g, result['predictions'])]
                 actual = {r['player_id']: r for r in scored}

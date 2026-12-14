@@ -58,6 +58,25 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(ctx['rest_days'],0)
         c=game(start='2026-11-03T01:00:00Z')
         self.assertTrue(schedule.normalize_season(payload([c]),NOW)['games'][0]['local_start_time'].endswith('-05:00'))
+    def test_a_game_that_was_not_played_the_night_before_is_not_a_back_to_back(self):
+        from nba_forecast import margins
+        a=game(start='2026-10-21T00:00:00Z')
+        b=game('0022600002','2026-10-22T00:00:00Z')
+        s=schedule.normalize_season(payload([a,b]),NOW)
+        target=s['games'][1]
+        teams=(target['home_team_id'],target['away_team_id'])
+        # Still on the calendar as scheduled (a calendar a day old): it counts as played.
+        self.assertEqual([schedule.game_context(s,'0022600002')[t]['back_to_back'] for t in teams],[True,True])
+        for status in ('cancelled','postponed'):
+            s['games'][0]['status']=status  # the ESPN cross-check writes `cancelled`
+            ctx=schedule.game_context(s,'0022600002')
+            for t in teams:
+                self.assertFalse(ctx[t]['back_to_back'],status)
+                self.assertIsNone(ctx[t]['rest_days'],status)
+                self.assertIsNone(ctx[t]['previous_game_id'],status)
+                self.assertFalse(ctx[t]['three_in_four'],status)
+            self.assertEqual(margins.rest_adjustment(ctx,target),(0.,{'home':False,'away':False}),status)
+        self.assertEqual(ctx[teams[1]]['consecutive_road_games'],1)  # the road trip starts with the game that is played
     def test_duplicate_or_wrong_season_fails(self):
         for gs in ([game(),game()],[game('0022500001')]):
             with self.assertRaises(ValueError):

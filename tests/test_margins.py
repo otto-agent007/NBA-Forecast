@@ -198,6 +198,25 @@ class MarginForecastTests(unittest.TestCase):
         self.assertAlmostEqual(value['team_rating_margin'], rating)
         self.assertAlmostEqual(value['mean_margin'], (1 - margins.RATING_WEIGHT) * 5. + margins.RATING_WEIGHT * rating)
 
+    def test_second_night_of_a_back_to_back_lowers_that_teams_rating(self):
+        snapshot, result = forecast_inputs()
+        snapshot['schedule_context'] = dict(H=dict(back_to_back=True, rest_days=0), A=dict(back_to_back=False, rest_days=1))
+        value = margins.build_margin_forecasts(snapshot, result)[0]
+        self.assertEqual(value['back_to_back'], {'home': True, 'away': False})
+        self.assertAlmostEqual(value['rest_rating_adjustment'], -margins.BACK_TO_BACK_RATING)
+        self.assertAlmostEqual(value['team_rating_margin'], -margins.BACK_TO_BACK_RATING)
+        self.assertAlmostEqual(value['mean_margin'], (1 - margins.RATING_WEIGHT) * 5. - margins.RATING_WEIGHT * margins.BACK_TO_BACK_RATING)
+        snapshot['schedule_context']['A']['back_to_back'] = True  # both on the second night: no change
+        value = margins.build_margin_forecasts(snapshot, result)[0]
+        self.assertEqual(value['rest_rating_adjustment'], 0.)
+        self.assertAlmostEqual(value['mean_margin'], (1 - margins.RATING_WEIGHT) * 5.)
+
+    def test_rest_adjustment_treats_missing_context_as_rested(self):
+        game = dict(home_team_id='H', away_team_id='A')
+        self.assertEqual(margins.rest_adjustment(None, game), (0., {'home': False, 'away': False}))
+        self.assertEqual(margins.rest_adjustment(dict(A=dict(back_to_back=True)), game),
+                         (margins.BACK_TO_BACK_RATING, {'home': False, 'away': True}))
+
     def test_home_away_means_mirror_the_entire_distribution(self):
         s1, r1 = forecast_inputs(110, 105)
         s2, r2 = forecast_inputs(105, 110)
@@ -297,6 +316,7 @@ class TeamRatingTests(unittest.TestCase):
         self.assertEqual(margins.blended_location(6., 2., ratings, 'H', 'NEW'), (6., None))
         self.assertEqual(margins.blended_location(6., 2., ratings, 'H', 'A', -3.)[1], 3.)  # absences move the rating
         self.assertEqual(margins.blended_location(6., 2., ratings, 'H', 'NEW', -3.), (6., None))
+        self.assertEqual(margins.blended_location(6., 2., ratings, 'H', 'A', -3., 2.)[1], 5.)  # so do back-to-backs
 
 
 class MarginEventTests(unittest.TestCase):
