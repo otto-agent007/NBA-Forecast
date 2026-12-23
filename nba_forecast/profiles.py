@@ -3,7 +3,7 @@ from collections import defaultdict
 from statistics import fmean
 from . import replay_cache
 from .model import _previous_season, _opportunities
-from .validation import parse_time, validate_history
+from .validation import parse_time, validate_history_once
 from .rotation import rotation_role, team_games
 from .historical import season_prior
 from .model_versions import uses_refinements
@@ -26,7 +26,7 @@ def eligible_history(snapshot,history):
 
 
 def build_profiles(snapshot,history):
-    validate_history(history)
+    validate_history_once(history)
     eligible=eligible_history(snapshot,history)
     by_player=defaultdict(list)
     for row in eligible:
@@ -35,16 +35,17 @@ def build_profiles(snapshot,history):
     teams=defaultdict(list)
     games_by_team=team_games(eligible)
     reported=snapshot.get('reported_unavailable') or {}
+    role_excluded=None
+    if uses_refinements(snapshot):
+        from .role_context import role_exclusions
+        role_excluded=role_exclusions(snapshot)  # The supplied context is checked on the first player, not on each.
     for p in snapshot['roster']['players']:
         rows=by_player[p['player_id']]
         current=[r for r in rows if r['season']==snapshot['season']]
         previous=[r for r in rows if r['season']!=snapshot['season']]
         recent=current[-5:]
         supported=any(r['minutes']>0 for r in rows)
-        excluded=None
-        if uses_refinements(snapshot):
-            from .role_context import role_excluded_game_ids
-            excluded=role_excluded_game_ids(snapshot,p['player_id'],rows)
+        excluded=role_excluded(p['player_id'],rows) if role_excluded else None
         minutes,rates,variance,components=_opportunities(previous,current,p['team_id'],season_prior(snapshot,p['player_id']),excluded_role_game_ids=excluded)
         flags=[]
         if not supported:

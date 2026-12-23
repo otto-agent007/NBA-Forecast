@@ -22,6 +22,13 @@ def parse_time(value):
     """Parse an explicit offset; never interpret a local/naive timestamp."""
     if not isinstance(value, str):
         raise ValueError('timestamps must be ISO 8601 strings')
+    return _parse_time(value)
+
+
+@lru_cache(maxsize=1 << 17)
+def _parse_time(value):
+    # Pure in the text, and a forecast reads each of a history's few thousand distinct times
+    # hundreds of times: parsed once per process. A text that does not parse raises every time.
     try:
         result = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError as exc:
@@ -138,9 +145,29 @@ def validate_history(history):
         raise ValueError(f'incomplete normalized history: {exc}') from exc
 
 
-def validate_inputs(snapshot, history, scope='league'):
-    """Validate a point-in-time roster/slate and all evidence used by the model."""
-    validate_history(history)
+def validate_history_once(history):
+    """``validate_history`` once per history object.
+
+    For the lists a tick shares between its jobs and no caller changes (the
+    eligible history, and the model's copy of it): each job validated the same
+    58,000 rows in both profile builds, in preflight and in the model's own
+    profile build. Held by identity (``replay_cache.league``), so an equal list
+    that is another object is validated again, and a history that fails is
+    validated, and fails, every time.
+    """
+    from . import replay_cache
+    replay_cache.league(history, 'validated', lambda: validate_history(history) or True)
+
+
+def validate_inputs(snapshot, history, scope='league', *, history_validated=False):
+    """Validate a point-in-time roster/slate and all evidence used by the model.
+
+    ``history_validated`` says the caller has already validated these rows
+    (``validate_history_once``, or the ledger's own check of the rows it
+    stores); the rows are still checked against the snapshot's cutoff here.
+    """
+    if not history_validated:
+        validate_history(history)
     if scope not in ('league', 'subset'):
         raise ValueError('scope must be league or subset')
     try:

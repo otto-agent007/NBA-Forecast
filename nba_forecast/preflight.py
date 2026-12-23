@@ -10,7 +10,7 @@ from .injuries import report_links,REPORT_PATTERN
 from .reference import collect_references
 from .rotation import projected_lineups
 from .schedule import atomic_json,canonical
-from .validation import parse_time,validate_inputs
+from .validation import parse_time,validate_history_once,validate_inputs
 from .availability import (apply_no_injuries,apply_espn_injuries,espn_list_current,needs_empty_report,official_coverage,
                            report_current,record_availability_update,BASIS,ESPN_BASIS)
 from .roster_review import apply_roster_reviews,resolution
@@ -89,7 +89,8 @@ def check_inputs(snapshot,history,profiles,reference):
     def note(code,detail,team=None,**extra):
         notes.append(dict(code=code,detail=detail,team_id=team,**extra))
     try:
-        validate_inputs(snapshot,history)
+        validate_history_once(history)
+        validate_inputs(snapshot,history,history_validated=True)
     except (ValueError,KeyError,TypeError) as exc:
         issue('input_contract',str(exc))
     cutoff=parse_time(snapshot['as_of'])

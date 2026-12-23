@@ -688,9 +688,10 @@ def _baseline_forecast(snapshot, history):
                    if _time(a["observed_at"]) <= as_of}
     predictions, working = [], {}
     lineup_context = _lineup_context(snapshot["roster"]["players"], accepted, season) if LINEUP_BLEND else None
+    shot_quality_checked = {}  # The supplied shot evidence is checked for the first projected player, not for each.
     for player in sorted(snapshot["roster"]["players"], key=lambda p: (p["team_id"], p["player_id"])):
         p, entry = _project_player(player, snapshot, as_of, season, previous_season, accepted, excluded, games,
-                                   team_games, complete, home_court, adjustments, lineup_context)
+                                   team_games, complete, home_court, adjustments, lineup_context, shot_quality_checked)
         predictions.append(p)
         if entry is not None:
             working[p["player_id"]] = entry
@@ -712,7 +713,7 @@ def _baseline_forecast(snapshot, history):
 
 
 def _project_player(player, snapshot, as_of, season, previous_season, accepted, excluded, games, team_games, complete,
-                    home_court, adjustments, lineup_context=None):
+                    home_court, adjustments, lineup_context=None, shot_quality_checked=None):
     """One roster player's prediction row, and the working inputs the team allocation needs when he is projected.
 
     Returns ``(prediction, None)`` for a player who gets no numbers (no game, late
@@ -860,7 +861,7 @@ def _project_player(player, snapshot, as_of, season, previous_season, accepted, 
     if uses_refinements(snapshot):
         from .shot_quality import adjust_shooting
         before={kind:detail['percentage'] for kind,detail in shooting.items()}
-        shooting,quality=adjust_shooting(shooting,snapshot,pid)
+        shooting,quality=adjust_shooting(shooting,snapshot,pid,checked=shot_quality_checked)
         quality['baseline_percentages']=before
         quality['adjusted_percentages']={kind:detail['percentage'] for kind,detail in shooting.items()}
         p['components']['shot_quality']=quality

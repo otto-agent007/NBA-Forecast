@@ -113,6 +113,36 @@ class ShotQualityTests(unittest.TestCase):
         mid, _ = shot_quality.adjust_shooting(original, self.snapshot, '7')
         self.assertLess(mid['two_point']['percentage'], original['two_point']['percentage'])
 
+    def test_one_forecasts_check_of_the_evidence_serves_each_of_its_players(self):
+        from unittest import mock
+        self.prepare()
+        alone = shot_quality.adjust_shooting(self.shooting(), self.snapshot, '7')
+        checked = {}
+        with mock.patch.object(shot_quality, '_checked_inputs', wraps=shot_quality._checked_inputs) as check:
+            together = [shot_quality.adjust_shooting(self.shooting(), self.snapshot, '7', checked=checked) for _ in range(3)]
+            self.assertEqual(check.call_count, 1)
+        self.assertEqual(together, [alone]*3)
+        self.snapshot['shot_quality']['coverage']['source_games'] += 1
+        failing = {}
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                shot_quality.adjust_shooting(self.shooting(), self.snapshot, '7', checked=failing)
+        self.assertEqual(failing, {})
+
+    def test_archived_evidence_is_checked_for_finite_numbers_once_per_content(self):
+        from unittest import mock
+        import hashlib
+        raw, bad = b'{"value": 1.5}', b'{"value": NaN}'
+        digest, bad_digest = hashlib.sha256(raw).hexdigest(), hashlib.sha256(bad).hexdigest()
+        with mock.patch.object(shot_quality, 'canonical', wraps=shot_quality.canonical) as check:
+            self.assertEqual(shot_quality._json(raw, digest), shot_quality._json(raw, digest))
+            self.assertEqual(check.call_count, 1)
+            shot_quality._json(raw)
+            self.assertEqual(check.call_count, 2, 'without its hash the content is checked every time')
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                shot_quality._json(bad, bad_digest)
+
     def test_target_hot_outcomes_do_not_change_peer_expectation(self):
         self.prepare()
         _, cold_audit = shot_quality.adjust_shooting(self.shooting(), self.snapshot, '7')

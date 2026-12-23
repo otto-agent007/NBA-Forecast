@@ -125,5 +125,32 @@ class ReplayCacheTests(unittest.TestCase):
             self.assertEqual(replayed.call_count, 2, 'a changed archive file is a different key')
 
 
+    def test_rows_digest_is_the_rows_content_in_order(self):
+        when = ('2026-10-20T00:00:00+00:00', '2026-10-20T03:00:00+00:00')
+        a, b = _row('0022600001', '1', *when), _row('0022600001', '2', *when)
+        self.assertEqual(replay_cache.rows_digest([a, b]), replay_cache.rows_digest([dict(a), dict(b)]))
+        self.assertNotEqual(replay_cache.rows_digest([a, b]), replay_cache.rows_digest([b, a]))
+        self.assertNotEqual(replay_cache.rows_digest([a, b]), replay_cache.rows_digest([a, dict(b, pts=11)]))
+        self.assertNotEqual(replay_cache.rows_digest([a]), replay_cache.rows_digest([a, a]))
+
+    def test_rows_digest_encodes_each_row_object_once(self):
+        when = ('2026-10-20T00:00:00+00:00', '2026-10-20T03:00:00+00:00')
+        rows = [_row('0022600001', str(i), *when) for i in range(4)]
+        with mock.patch.object(replay_cache, 'canonical', wraps=replay_cache.canonical) as encoded:
+            first = replay_cache.rows_digest(rows)
+            self.assertEqual(replay_cache.rows_digest(rows[:2]+rows[2:]), first)
+            self.assertEqual(encoded.call_count, 4)
+            self.assertEqual(replay_cache.rows_digest([dict(r) for r in rows]), first)
+            self.assertEqual(encoded.call_count, 8, 'an equal row that is another object is encoded again')
+
+    def test_rows_digest_store_is_bounded(self):
+        when = ('2026-10-20T00:00:00+00:00', '2026-10-20T03:00:00+00:00')
+        rows = [_row('0022600001', str(i), *when) for i in range(7)]
+        with mock.patch.object(replay_cache, 'ROWS', 3):
+            first = replay_cache.rows_digest(rows)
+            self.assertLessEqual(len(replay_cache._rows), 3)
+            self.assertEqual(replay_cache.rows_digest(rows), first)
+
+
 if __name__ == '__main__':
     unittest.main()

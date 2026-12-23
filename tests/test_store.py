@@ -108,6 +108,60 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(rows[0][f"{name}_json"], encoded)
             self.assertEqual(rows[0][f"{name}_sha256"], hashlib.sha256(encoded.encode()).hexdigest())
 
+    def earlier_rows(self, known_at="2026-10-21T21:00:00Z"):
+        return [dict(actual(player), game_id="G0", game_time="2026-10-21T18:00:00Z", known_at=known_at)
+                for player in ("P1", "P2")]
+
+    def test_a_shared_history_is_stored_exactly_as_an_unshared_one(self):
+        self.history = self.earlier_rows()
+        plain = self.save()
+        with patch("nba_forecast.store._encoded_history", wraps=store._encoded_history) as encoded:
+            shared = [self.save(shared_history=True), self.save(shared_history=True)]
+            self.assertEqual(encoded.call_count, 1, "one list, unchanged, is encoded for its first run")
+        rows = {row["run_id"]: row for row in self.rows("runs")}
+        for run_id in shared:
+            for column in ("snapshot_json", "history_json", "forecast_json", "snapshot_sha256", "history_sha256",
+                           "forecast_sha256", "inputs_sha256"):
+                self.assertEqual(rows[run_id][column], rows[plain][column], column)
+        inputs_json = json.dumps({"snapshot": self.snapshot, "history": self.history}, sort_keys=True,
+                                 separators=(",", ":"), allow_nan=False)
+        self.assertEqual(rows[plain]["inputs_sha256"], hashlib.sha256(inputs_json.encode()).hexdigest())
+
+    def test_a_shared_history_holding_other_rows_is_encoded_again(self):
+        self.history = self.earlier_rows()
+        self.save(shared_history=True)
+        self.history.append(dict(actual("P1"), game_id="G00", game_time="2026-10-20T18:00:00Z",
+                                 known_at="2026-10-20T21:00:00Z"))
+        grown = self.save(shared_history=True)
+        self.history[0] = dict(self.history[0], pts=25, fgm=10, ftm=3)
+        replaced = self.save(shared_history=True)
+        rows = {row["run_id"]: json.loads(row["history_json"]) for row in self.rows("runs")}
+        self.assertEqual(len(rows[grown]), 3)
+        self.assertEqual(sorted(r["pts"] for r in rows[replaced]), [24, 24, 25])
+        other = list(self.history)
+        with patch("nba_forecast.store._encoded_history", wraps=store._encoded_history) as encoded:
+            store.save_run(self.db, self.snapshot, other, self.forecast, shared_history=True)
+            self.assertEqual(encoded.call_count, 1, "an equal list that is another object is encoded again")
+
+    def test_a_shared_history_is_checked_against_each_runs_cutoff(self):
+        self.history = self.earlier_rows(known_at="2026-10-22T10:30:00Z")
+        self.save(shared_history=True)
+        self.snapshot["as_of"] = self.forecast["as_of"] = "2026-10-22T10:15:00Z"
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "future or late-known"):
+                self.save(shared_history=True)
+        self.assertEqual(len(self.rows("runs")), 1)
+
+    def test_a_shared_history_that_fails_validation_fails_every_time(self):
+        self.history = self.earlier_rows()
+        self.history[0]["minutes"] = -1
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                self.save(shared_history=True)
+        self.history[0]["minutes"] = 32
+        self.save(shared_history=True)
+        self.assertEqual(len(self.rows("runs")), 1)
+
     def test_database_prevents_snapshot_mutation_and_deletion(self):
         self.save()
         with sqlite3.connect(self.db) as conn:

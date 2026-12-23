@@ -1,7 +1,9 @@
 import copy
 import unittest
+from unittest import mock
 
-from nba_forecast.validation import validate_history, validate_inputs
+from nba_forecast import replay_cache, validation
+from nba_forecast.validation import parse_time, validate_history, validate_history_once, validate_inputs
 
 
 def row(**updates):
@@ -40,6 +42,34 @@ class ValidationTests(unittest.TestCase):
                         [row(), row()], [row(season='2027-28')]):
             with self.subTest(history=history), self.assertRaises(ValueError):
                 validate_inputs(snapshot(), history, scope='subset')
+
+    def test_a_history_object_is_validated_once_and_a_failure_is_not_kept(self):
+        self.addCleanup(replay_cache.clear)
+        history = [row()]
+        with mock.patch.object(validation, 'validate_history', wraps=validate_history) as validated:
+            validate_history_once(history)
+            validate_history_once(history)
+            self.assertEqual(validated.call_count, 1)
+            validate_history_once(list(history))
+            self.assertEqual(validated.call_count, 2, 'an equal list that is another object is validated again')
+        bad = [row(minutes=-1)]
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                validate_history_once(bad)
+
+    def test_a_validated_history_is_still_checked_against_the_cutoff(self):
+        validate_inputs(snapshot(), [row()], scope='subset', history_validated=True)
+        for late, message in ((row(known_at='2026-10-22T02:00:00Z'), 'future or late-known'), (row(season='2027-28'), 'future season')):
+            with self.assertRaisesRegex(ValueError, message):
+                validate_inputs(snapshot(), [late], scope='subset', history_validated=True)
+
+    def test_a_timestamp_is_parsed_once_and_an_invalid_one_raises_every_time(self):
+        self.assertIs(parse_time('2026-10-22T02:00:00Z'), parse_time('2026-10-22T02:00:00Z'))
+        self.assertEqual(parse_time('2026-10-21T19:00:00-07:00'), parse_time('2026-10-22T02:00:00Z'))
+        for value in ('2026-10-22T02:00:00', 'yesterday', 20261022, None):
+            for _ in range(2):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    parse_time(value)
 
     def test_invalid_stats_and_naive_timestamps(self):
         for change in (dict(fgm=11), dict(pts=20), dict(minutes=float('nan')),

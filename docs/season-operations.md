@@ -368,6 +368,23 @@ out of that preparation and reported, rather than failing every forecast
 (`full-boxscore.md`, "One bad source costs one game"); before 2026-11-05 one
 unparseable page (0022600160, 2026-11-04) withheld a whole slate.
 
+By 2026-12-22 a job cost 26 to 31 s again, the second game of a slate nearly as
+much as the first (35 s): this season's rows carry their audit records (58,000
+rows, 158 MB as JSON), and every job encoded that history twice, parsed it and
+validated it to save its run (7 s), validated it four more times, keyed each
+archived source's replay on a digest of its game's rows three times over and
+checked the supplied role and shot evidence once per roster player. A job's
+cost grew by about 3 s a week, toward the ten-minute start limit on a
+fifteen-game slate. Now the tick's eligible history is encoded, read back and
+validated for its first run only (`store.save_run`, `shared_history`), a
+history object is validated once (`validation.validate_history_once`), a row is
+digested once per process (`replay_cache.rows_digest`) and the supplied
+evidence is checked once per forecast: the first game of a tick costs 21 s
+(11 of them encoding the history for the ledger, once), each further game about
+6 s, and the stored runs are byte-identical
+(`scripts/research/forecast_job_check.sh`, three jobs of the 2026-12-22 morning
+checkpoint, cold and warm).
+
 ## Participation
 
 Every projected player has a `participation_probability`: the share of the

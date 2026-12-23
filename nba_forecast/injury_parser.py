@@ -2,6 +2,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timedelta
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
@@ -16,7 +17,9 @@ STATUS = re.compile(r'\b(Available|Out|Questionable|Doubtful|Probable)\b')
 SUFFIXES = {'jr','sr','ii','iii','iv','v'}
 
 
+@lru_cache(maxsize=1<<16)
 def normalized(text):
+    # Pure in the text; a report repeats the same few thousand names and tokens on every page.
     return ''.join(c for c in unicodedata.normalize('NFKD',text).casefold() if c.isalnum())
 
 

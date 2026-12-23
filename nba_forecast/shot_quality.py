@@ -42,11 +42,22 @@ def _hash(value):
     return value
 
 
-def _json(raw):
+_FINITE = set()  # content hashes of evidence that passed the check below, this process
+
+
+def _json(raw, digest=None):
+    """Parse archived evidence. ``digest`` is the SHA-256 of ``raw`` when the caller has it:
+    the check that the content holds no NaN or infinity is then made once per content
+    in a process, not for each of a job's two readings of a season's sources."""
     if len(raw) > MAX_BYTES:
         raise ValueError('Shot quality evidence exceeds archive size limit')
     value = json.loads(raw)
-    canonical(value)  # Reject NaN/infinity throughout supplied evidence.
+    if digest not in _FINITE:
+        canonical(value)  # Reject NaN/infinity throughout supplied evidence.
+        if digest is not None:
+            if len(_FINITE) >= 1 << 16:
+                _FINITE.clear()
+            _FINITE.add(digest)
     return value
 
 
@@ -133,7 +144,8 @@ def prepare_shot_quality(directory, snapshot, history, rejected=None):
     for path in sorted((Path(directory)/'shots').glob('*.json')):
         try:
             raw = path.read_bytes()
-            source = _json(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            source = _json(raw, digest)
             if source.get('season') != snapshot['season'] or not _eligible(source, context):
                 continue
             gid = source['game_id']
@@ -142,7 +154,6 @@ def prepare_shot_quality(directory, snapshot, history, rejected=None):
             actuals = context['history'].get(gid, [])
             if not actuals:
                 continue  # No independent eligible actuals: no usable reference evidence.
-            digest = hashlib.sha256(raw).hexdigest()
             replay, raw_sources, known = _replay(directory, source, actuals, context, digest=digest)
             archived = Path(directory)/'shot-quality-evidence'/(digest+'.json')
             archived.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +201,7 @@ def verify_shot_quality(snapshot, history, directory):
         raw = (Path(directory)/'shot-quality-evidence'/(digest+'.json')).read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError('Shot quality archive hash mismatch')
-        source = _json(raw)
+        source = _json(raw, digest)
         if source['game_id'] != gid or source['season'] != prepared['season']:
             raise ValueError('Shot quality source game or season differs from archive')
         replay, raw_sources, known = _replay(directory, source, context['history'].get(gid, []), context, digest=digest)
@@ -318,8 +329,13 @@ def _shooting_denominator(evidence):
     return denominator
 
 
-def adjust_shooting(shooting, snapshot, player_id):
-    """Return a copy and audit; inadequate evidence leaves all numbers exact."""
+def adjust_shooting(shooting, snapshot, player_id, *, checked=None):
+    """Return a copy and audit; inadequate evidence leaves all numbers exact.
+
+    ``checked`` is a dict one forecast passes for all of its players: the check of the
+    supplied evidence, which is the same for each of them, is then made for the first
+    and kept there. A check that raises keeps nothing.
+    """
     output = deepcopy(shooting)
     audit = dict(version=VERSION, method=METHOD, status='fallback', reason='locations_unavailable',
                  parameters=deepcopy(PARAMETERS), families={}, scoring_changed=False,
@@ -327,7 +343,12 @@ def adjust_shooting(shooting, snapshot, player_id):
     supplied = snapshot.get('shot_quality')
     if supplied is None:
         return output, audit
-    players, pool = _checked_inputs(snapshot, supplied)
+    if checked:
+        players, pool = checked['inputs']
+    else:
+        players, pool = _checked_inputs(snapshot, supplied)
+        if checked is not None:
+            checked['inputs'] = players, pool
     audit.update(prepared_at=supplied['prepared_at'], source_games=[s['game_id'] for s in supplied['sources']])
     player = players.get(player_id)
     if player is None:
