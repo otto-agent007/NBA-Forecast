@@ -161,7 +161,7 @@ def _replay(directory,source,history,context,*,digest=None):
         raise ValueError('Shot source has no eligible final actuals for reconciliation')
     if any(parse_time(r['game_time'])!=parse_time(source['game_time']) for r in history):
         raise ValueError('Shot source and actual game times disagree')
-    key=('shot',str(Path(directory).resolve()),digest or replay_cache.digest(source),replay_cache.digest(history),
+    key=('shot',str(Path(directory).resolve()),digest or replay_cache.digest(source),replay_cache.rows_digest(history),
          replay_cache.stamp(_raw_paths(directory,source)))
     return replay_cache.replay(key,lambda:_replay_source(directory,source,history),directory)
 

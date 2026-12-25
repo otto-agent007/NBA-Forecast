@@ -344,7 +344,42 @@ def _validate_forecast(snapshot, forecast):
         raise ValueError(f'incomplete forecast: {exc}') from exc
 
 
-def save_run(db_path, snapshot, history, forecast, mode='live', scope='league'):
+_STORED = None  # the last shared history saved by this process: (list, its rows, its stored form)
+
+
+def _encoded_history(history):
+    """``history`` as the ledger stores it: its text, the text's digest, the open digest of a
+    run's inputs up to the history, and each stored row's season and times for a run's cutoff."""
+    text = _canonical(history)
+    # Validate exactly the JSON that will be stored, independent of caller mutation.
+    rows = json.loads(text)
+    validate_history(rows)
+    inputs = hashlib.sha256(b'{"history":')
+    inputs.update(_canonical(rows).encode('utf-8'))
+    times = [{'season': r['season'], 'known_at': r['known_at'], 'game_time': r['game_time']} for r in rows]
+    return dict(text=text, sha256=_hash(text), inputs=inputs, times=times)
+
+
+def _shared_history(history):
+    """``_encoded_history`` once per list, for a caller that saves one unchanged list with every run.
+
+    A slate's jobs save the same eligible history (``profiles.eligible_history``
+    returns one list per tick, and no caller changes it or its rows), and its
+    150 MB of JSON was encoded twice, parsed and validated for every run. The
+    last such list is kept with the rows it held and its stored form; another
+    list, or the same list holding other rows, is encoded again, a history that
+    fails raises every time, and one history's text is all that is kept.
+    """
+    global _STORED
+    kept = _STORED
+    if (kept is None or kept[0] is not history or len(kept[1]) != len(history)
+            or any(a is not b for a, b in zip(kept[1], history))):
+        _STORED = None  # Release the last history's text before encoding the next.
+        _STORED = kept = history, list(history), _encoded_history(history)
+    return kept[2]
+
+
+def save_run(db_path, snapshot, history, forecast, mode='live', scope='league', *, shared_history=False):
     """Store independent immutable reruns, using the actual save-time clock.
 
     ``live`` requires a complete league roster, a cutoff within 48 hours, and
@@ -357,13 +392,18 @@ def save_run(db_path, snapshot, history, forecast, mode='live', scope='league'):
         raise ValueError('mode must be live, replay, or demo')
     if mode == 'live' and scope != 'league':
         raise ValueError('live runs require league scope')
-    encoded = {name: _canonical(value) for name, value in (
-        ('snapshot', snapshot), ('history', history), ('forecast', forecast))}
+    encoded = {'snapshot': _canonical(snapshot), 'forecast': _canonical(forecast)}
+    # ``shared_history``: the caller saves this one list, unchanged, with each of its runs.
+    stored = _shared_history(history) if shared_history else _encoded_history(history)
+    encoded['history'] = stored['text']
     # Validate exactly the JSON that will be stored, independent of caller mutation.
-    snapshot, history, forecast = (json.loads(encoded[key]) for key in ('snapshot', 'history', 'forecast'))
-    validate_inputs(snapshot, history, scope=scope)
+    snapshot, forecast = (json.loads(encoded[key]) for key in ('snapshot', 'forecast'))
+    validate_inputs(snapshot, stored['times'], scope=scope, history_validated=True)
     _validate_forecast(snapshot, forecast)
-    inputs_hash = _hash(_canonical({'snapshot': snapshot, 'history': history}))
+    # The digest of {"history": ..., "snapshot": ...} as read back, canonically encoded.
+    inputs = stored['inputs'].copy()
+    inputs.update(b',"snapshot":' + _canonical(snapshot).encode('utf-8') + b'}')
+    inputs_hash = inputs.hexdigest()
     run_id = str(uuid.uuid4())
     conn = _connect(db_path)
     try:
@@ -381,7 +421,7 @@ def save_run(db_path, snapshot, history, forecast, mode='live', scope='league'):
                 f'INSERT INTO runs ({", ".join(_RUN_COLUMNS)}) VALUES ({", ".join(["?"] * len(_RUN_COLUMNS))})',
                 (run_id, created.isoformat(), snapshot['as_of'], mode, scope,
                  encoded['snapshot'], encoded['history'], encoded['forecast'],
-                 _hash(encoded['snapshot']), _hash(encoded['history']),
+                 _hash(encoded['snapshot']), stored['sha256'],
                  _hash(encoded['forecast']), inputs_hash))
     finally:
         conn.close()

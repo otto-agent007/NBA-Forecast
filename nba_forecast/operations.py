@@ -1129,7 +1129,8 @@ def _forecast_job(folder,job,tick):
     # The ledger and the run's forecast.json keep the game's players; the rest of the
     # league roster (no_game rows) stays as counts in the forecast's coverage.
     prediction=stored_forecast(snapshot,forecast(snapshot,usable))
-    run_id=save_run(db,snapshot,usable,prediction)
+    # ``usable`` is the tick's one eligible history: encoded and validated for its first run.
+    run_id=save_run(db,snapshot,usable,prediction,shared_history=True)
     # The immutable operation_key in the run is authoritative if interrupted here.
     state['jobs'][job['key']]=run_id
     atomic_json(statepath,state)

@@ -120,6 +120,23 @@ class RoleContextTests(unittest.TestCase):
                          {'0022600095'})
         self.assertEqual(role_context.role_excluded_game_ids(self.snapshot, '1630174', history), set())
 
+    def test_a_rosters_exclusions_check_the_supplied_context_once_and_raise_as_before(self):
+        history, _ = self.install()
+        self.snapshot['role_context'] = self.prepare(history)
+        from unittest import mock
+        with mock.patch.object(role_context, '_prepared_snapshot', wraps=role_context._prepared_snapshot) as checked:
+            excluded = role_context.role_exclusions(self.snapshot)
+            found = [excluded(pid, history) for pid in ('1630174', '1642843', '1630174', '1642843')]
+            self.assertEqual(checked.call_count, 1)
+        self.assertEqual(found, [role_context.role_excluded_game_ids(self.snapshot, pid, history)
+                                 for pid in ('1630174', '1642843', '1630174', '1642843')])
+        self.assertEqual(found[1], {'0022600095'})
+        self.snapshot['role_context']['events'].append(copy.deepcopy(self.snapshot['role_context']['events'][0]))
+        broken = role_context.role_exclusions(self.snapshot)
+        for pid in ('1630174', '1642843', '1630174'):
+            with self.assertRaisesRegex(ValueError, 'Duplicate injury player-game event'):
+                broken(pid, history)
+
     def test_short_minutes_without_an_explicit_exit_remain_unclassified(self):
         self.page['story']['content'] = ['Flagg scored 14 points in 17 minutes.']
         history, _ = self.install()

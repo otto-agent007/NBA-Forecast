@@ -281,7 +281,7 @@ def _replay(directory, envelope, rows, snapshot):
     if parse_time(metadata['retrieved_at']) > parse_time(snapshot['as_of']):
         raise ValueError('Injury source is future-known')
     key = ('recap', str(Path(directory).resolve()), replay_cache.digest(metadata), replay_cache.digest(envelope['game']),
-           replay_cache.digest(rows), replay_cache.stamp(_raw_paths(directory, metadata)))
+           replay_cache.rows_digest(rows), replay_cache.stamp(_raw_paths(directory, metadata)))
     return replay_cache.replay(key, lambda: _replay_source(directory, envelope, metadata, rows), directory)
 
 
@@ -293,7 +293,7 @@ def _raw_paths(directory, metadata):
 
 def _source_envelope_game(directory, metadata, rows):
     """The game identity a raw page states against one set of rows, read once per process (``replay_cache``)."""
-    key = ('recap-game', str(Path(directory).resolve()), replay_cache.digest(metadata), replay_cache.digest(rows),
+    key = ('recap-game', str(Path(directory).resolve()), replay_cache.digest(metadata), replay_cache.rows_digest(rows),
            replay_cache.stamp(_raw_paths(directory, metadata)))
     return replay_cache.replay(key, lambda: _source_game(_read_raw(directory, metadata), metadata, rows), directory)
 
@@ -455,32 +455,50 @@ def verify_role_context(snapshot, history, directory):
         raise ValueError(f'Incomplete or unreadable injury role-context evidence: {exc}') from exc
 
 
-def role_excluded_game_ids(snapshot, player_id, rows):
+def role_exclusions(snapshot):
+    """``role_excluded_game_ids`` for each player of one snapshot, its supplied context checked once.
+
+    The check of the supplied sources and events is the same for every player
+    and was repeated for each of a roster's 530 players. The first call that
+    returns records that the context passed and each player's events, in their
+    order; a call that raises records nothing, so every error is raised as it
+    was. For one pass over a roster, during which the snapshot does not change.
+    """
+    checked = {}
+    return lambda player_id, rows: role_excluded_game_ids(snapshot, player_id, rows, _checked=checked)
+
+
+def role_excluded_game_ids(snapshot, player_id, rows, *, _checked=None):
     """Return eligible exact player-game exclusions; preflight owns raw replay."""
     supplied = snapshot.get('role_context')
     if supplied is None:
         return set()
     try:
-        prepared = _prepared_snapshot(snapshot, supplied)
-        cutoff = parse_time(prepared['as_of'])
-        sources = {}
-        for source in supplied['sources']:
-            gid = source['game_id']
-            if gid in sources or not _HASH.fullmatch(source['source_sha256']):
-                raise ValueError('Duplicate or malformed injury role source')
-            if source['source_url'] != full_boxscore_url(gid) or not parse_time(source['game_time']) < parse_time(source['known_at']) <= cutoff:
-                raise ValueError('Injury role source identity or cutoff is invalid')
-            sources[gid] = source
+        if _checked:
+            prepared, events = _checked['prepared'], _checked['events'].get(player_id, ())
+        else:
+            prepared = _prepared_snapshot(snapshot, supplied)
+            cutoff = parse_time(prepared['as_of'])
+            sources = {}
+            for source in supplied['sources']:
+                gid = source['game_id']
+                if gid in sources or not _HASH.fullmatch(source['source_sha256']):
+                    raise ValueError('Duplicate or malformed injury role source')
+                if source['source_url'] != full_boxscore_url(gid) or not parse_time(source['game_time']) < parse_time(source['known_at']) <= cutoff:
+                    raise ValueError('Injury role source identity or cutoff is invalid')
+                sources[gid] = source
+            events = supplied['events']
         result, seen = set(), set()
-        for event in supplied['events']:
-            key = event['game_id'], event['player_id']
-            if key in seen:
-                raise ValueError('Duplicate injury player-game event')
-            seen.add(key)
-            source = sources.get(event['game_id'])
-            if (source is None or event['classification'] != 'injury_shortened'
-                    or any(event[k] != source[k] for k in ('game_time', 'known_at', 'source_url', 'source_sha256'))):
-                raise ValueError('Injury role event source identity or chronology mismatch')
+        for event in events:
+            if not _checked:
+                key = event['game_id'], event['player_id']
+                if key in seen:
+                    raise ValueError('Duplicate injury player-game event')
+                seen.add(key)
+                source = sources.get(event['game_id'])
+                if (source is None or event['classification'] != 'injury_shortened'
+                        or any(event[k] != source[k] for k in ('game_time', 'known_at', 'source_url', 'source_sha256'))):
+                    raise ValueError('Injury role event source identity or chronology mismatch')
             if event['player_id'] != player_id:
                 continue
             eligible = [r for r in rows if r.get('player_id')==player_id and _eligible(r, prepared)
@@ -496,6 +514,11 @@ def role_excluded_game_ids(snapshot, player_id, rows):
                     and all(row[k]==event[k] for k in _IDENTITY)
                     and parse_time(row['game_time'])==parse_time(event['game_time'])):
                 result.add(row['game_id'])
+        if _checked is not None and not _checked:
+            by_player = defaultdict(list)
+            for event in events:
+                by_player[event['player_id']].append(event)
+            _checked.update(prepared=prepared, events=dict(by_player))
         return result
     except (KeyError, TypeError) as exc:
         raise ValueError(f'Incomplete injury role-context identity: {exc}') from exc

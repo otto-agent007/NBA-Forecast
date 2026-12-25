@@ -1,6 +1,7 @@
 """Audited, opt-in possession/context/rotation upgrade to the player baseline."""
 from copy import deepcopy
 from math import isfinite
+from . import replay_cache
 from .model import _baseline_forecast, _project_numbers, _usage_budget
 from .profiles import build_profiles, eligible_history
 from .rotation_allocation import redistribute
@@ -31,7 +32,10 @@ def forecast_candidate(snapshot,history):
     if environment.get('audit',{}).get('evidence_kind')!='live' and not snapshot.get('research_reconstruction'):
         raise ValueError('Historical reconstruction cannot supply a live environment')
     excluded=set(enhancement.get('excluded_history_game_ids',[]))
-    history=[r for r in history if r['game_id'] not in excluded]
+    # One list per history object and exclusion set (replay_cache): a slate's jobs then share
+    # the profile inputs and validation that are kept per history object.
+    supplied=history
+    history=replay_cache.league(supplied,('without',tuple(sorted(excluded))),lambda:[r for r in supplied if r['game_id'] not in excluded])
     result=_baseline_forecast(snapshot,history)
     profiles=build_profiles(snapshot,history)
     usable=eligible_history(snapshot,history)
